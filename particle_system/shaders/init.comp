@@ -1,0 +1,66 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// particle_system § 5 — the init shader: every particle builds its own starting state
+// from its id alone. Run once at startup and again on re-initialisation (Tab / R).
+// The only thing that ever writes particles before § 9: nothing comes from RAM.
+
+#include "particle.glsl"
+
+layout(local_size_x_id = 0) in; // workgroup size from Rust (specialisation constant 0)
+
+layout(std430, set = 0, binding = 0) writeonly buffer Particles {
+    Particle p[];
+} particles;
+
+layout(push_constant) uniform Push {
+    uint  count; // real particles (bounds guard)
+    uint  shape; // 0 = filled sphere, 1 = cube
+    uint  seed;  // new on every re-initialisation → a new cloud
+    float scale; // sphere radius / half the cube's side
+} push;
+
+const uint SPHERE = 0u;
+
+// PCG hash: one number in, a well-scrambled number out. No shared state, so a
+// million invocations can call it at once (§ 5, step 1).
+uint pcg(uint v) {
+    uint state = v * 747796405u + 2891336453u;
+    uint word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+    return (word >> 22u) ^ word;
+}
+
+// 32 random bits → a float in [0, 1): the top 24 bits fit a float exactly.
+float unit(uint bits) {
+    return float(bits >> 8) * (1.0 / 16777216.0);
+}
+
+void main() {
+    uint id = gl_GlobalInvocationID.x;
+    if (id >= push.count) {
+        return; // bounds guard (§ 2)
+    }
+
+    // Three dice rolls, each fed by the last; the id makes them this particle's own.
+    uint h1 = pcg(id ^ push.seed);
+    uint h2 = pcg(h1);
+    uint h3 = pcg(h2);
+
+    vec3 p;
+    if (push.shape == SPHERE) {
+        // A direction spread evenly over the sphere's surface…
+        float z = unit(h1) * 2.0 - 1.0;          // height: -1 … 1
+        float angle = unit(h2) * 6.2831853;       // around the vertical axis: 0 … 2π
+        float ring = sqrt(1.0 - z * z);           // radius of the circle at that height
+        vec3 dir = vec3(ring * cos(angle), z, ring * sin(angle));
+        // …then how far along it: cube root, so the outer "onion layers" get their share.
+        p = dir * pow(unit(h3), 1.0 / 3.0);
+    } else {
+        p = vec3(unit(h1), unit(h2), unit(h3)) * 2.0 - 1.0; // each axis -1 … 1
+    }
+
+    // Every field written: the buffer started as leftovers (§ 4).
+    particles.p[id].position = p * push.scale;
+    particles.p[id].life = 0.0;
+    particles.p[id].velocity = vec3(0.0);
+    particles.p[id].age = 0.0;
+}

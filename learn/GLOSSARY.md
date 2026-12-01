@@ -304,3 +304,103 @@ values, possibly NaN for floats.
 **Precise:** *array of structs* vs *struct of arrays*; same data, different memory order,
 different access patterns and speed.
 **Introduced in:** § 4
+
+---
+
+## Section 5 — Creating particles without touching RAM
+
+### init shader
+**Plain:** the compute shader that gives every particle its starting state.
+**Precise:** `init.comp`: one invocation per particle, writes every field of its own slot;
+run once at setup and again on re-initialisation.
+**Introduced in:** § 5
+
+### hash function
+**Plain:** a number scrambler: similar inputs give unrelated outputs.
+**Precise:** a function mapping an input to a fixed-size output with good bit mixing; used
+on the GPU as a stateless source of pseudo-random numbers.
+**Introduced in:** § 5
+
+### PCG hash
+**Plain:** the small, fast number scrambler this project uses.
+**Precise:** a hash from the *permuted congruential generator* family: a linear
+congruential step (`v × a + c`) followed by a data-dependent bit permutation.
+**Introduced in:** § 5
+
+### seed
+**Plain:** an extra number mixed in so the whole result changes.
+**Precise:** a value XORed into every hash input (push constant); new seed → new cloud.
+**Introduced in:** § 5
+
+### deterministic
+**Plain:** same input, same output, every time.
+**Precise:** no hidden state; the init shader's output depends only on id, seed, shape and
+scale — so a test buffer reproduces exactly what the real buffer gets.
+**Introduced in:** § 5
+
+### uniform distribution
+**Plain:** every place in the shape equally likely — no clumps, no gaps.
+**Precise:** probability proportional to volume; checked by the share of points in a
+sub-region (inner half: 1/8).
+**Introduced in:** § 5
+
+### cube-root radius
+**Plain:** the correction that stops a filled sphere clumping in the middle.
+**Precise:** `r = cbrt(u)`, `u` uniform in [0, 1): volume grows with r³, so r must grow
+with u^(1/3) for each shell to get points in proportion to its volume.
+**Introduced in:** § 5
+
+### rejection sampling
+**Plain:** throw darts in the box, keep the ones that land in the shape, retry the rest.
+**Precise:** sampling a region by drawing from an enclosing one and discarding misses;
+variable iteration count → divergence on a GPU.
+**Introduced in:** § 5
+
+### include directive
+**Plain:** "paste that file in here" inside a shader.
+**Precise:** `#include "file"`, enabled in GLSL by
+`#extension GL_GOOGLE_include_directive : require` (supported by `glslc`/glslang).
+**Introduced in:** § 5
+
+### re-initialisation
+**Plain:** rebuilding every particle from scratch (e.g. switching shape).
+**Precise:** re-running the init shader on the same buffer; overwrites every field.
+**Introduced in:** § 5
+
+---
+
+## Section 6 — Drawing a million points
+
+### vertex pulling
+**Plain:** the vertex shader fetches its own data by number instead of being handed it.
+**Precise:** reading per-vertex data from a storage buffer indexed by `gl_VertexIndex`,
+with no vertex buffers or attributes bound (attributeless rendering).
+**Introduced in:** § 6
+
+### gl_VertexIndex
+**Plain:** "which vertex am I" inside a draw.
+**Precise:** built-in vertex-shader input; for a non-indexed draw, `first_vertex + i` for
+the i-th vertex.
+**Introduced in:** § 6
+
+### point list
+**Plain:** draw every vertex as its own dot.
+**Precise:** `vk::PrimitiveTopology::POINT_LIST`; each vertex is one point primitive.
+**Introduced in:** § 6
+
+### gl_PointSize
+**Plain:** how many pixels wide each dot is.
+**Precise:** built-in vertex-shader output; required when drawing point lists; clamped to
+the device's `pointSizeRange`.
+**Introduced in:** § 6
+
+### non-indexed draw
+**Plain:** "draw vertices 0 to N−1 in order" — no index buffer.
+**Precise:** `cmd_draw(vertex_count, instance_count, first_vertex, first_instance)`.
+**Introduced in:** § 6
+
+### overdraw
+**Plain:** drawing the same pixel several times in one frame.
+**Precise:** multiple primitives covering one pixel; the hidden ones cost work and add
+nothing visible.
+**Introduced in:** § 6

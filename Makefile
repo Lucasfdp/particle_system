@@ -28,6 +28,8 @@ SDK_BIN		:=	$(firstword $(wildcard $(SDK_DIR)/*/x86_64/bin))
 export PATH	:=	$(HOME)/.cargo/bin:$(if $(SDK_BIN),$(SDK_BIN):)$(PATH)
 
 SHADERS		:=	$(wildcard engine/shaders/*.vert engine/shaders/*.frag engine/shaders/*.comp)
+# § 5: the app's own shaders; they #include "particle.glsl" from the same folder.
+APP_SHADERS	:=	$(wildcard $(NAME)/shaders/*.vert $(NAME)/shaders/*.frag $(NAME)/shaders/*.comp)
 MAKEFLAGS	+=	--no-print-directory
 
 # ==========================
@@ -71,6 +73,10 @@ run: $(NAME)
 compute-test: $(NAME)
 	@./$(BIN) --compute-test $(N)
 
+# § 5: check the init shader's sphere and cube on a test buffer.
+init-test: $(NAME)
+	@./$(BIN) --init-test
+
 # Debug build: Vulkan validation layer on, no optimisation. Never measure fps here.
 debug:
 	@printf "$(RED)$(BOLD)  Debug build (validation layer on) — fps numbers are meaningless here$(RESET)\n\n"
@@ -100,9 +106,12 @@ fmt:
 # Refresh the committed SPIR-V fallback (run after editing any shader).
 spv:
 	@command -v glslc >/dev/null || { printf "$(RED)  glslc not found: run 'make deps' (or 'make sdk')$(RESET)\n"; exit 1; }
-	@mkdir -p engine/shaders/spv
+	@mkdir -p engine/shaders/spv $(NAME)/shaders/spv
 	@for s in $(SHADERS); do \
 		glslc "$$s" -o "engine/shaders/spv/$$(basename $$s).spv" && printf "$(CYAN)  compiled$(RESET) %s\n" "$$s"; \
+	done
+	@for s in $(APP_SHADERS); do \
+		glslc "$$s" -I $(NAME)/shaders -o "$(NAME)/shaders/spv/$$(basename $$s).spv" && printf "$(CYAN)  compiled$(RESET) %s\n" "$$s"; \
 	done
 
 # Download the LunarG Vulkan SDK (glslc) into the home folder — no admin rights.
@@ -169,7 +178,7 @@ list:
 	@printf "$(CYAN)$(BOLD)\n  particle_system/src:$(RESET)\n"
 	@for f in particle_system/src/*.rs; do printf "    $(GREEN)→$(RESET) $$f\n"; done
 	@printf "$(CYAN)$(BOLD)\n  Shaders:$(RESET)\n"
-	@for f in $(SHADERS); do printf "    $(YELLOW)→$(RESET) $$f\n"; done
+	@for f in $(SHADERS) $(APP_SHADERS); do printf "    $(YELLOW)→$(RESET) $$f\n"; done
 	@printf "\n"
 
 # ==========================
@@ -233,6 +242,7 @@ help:
 	@printf "  $(GREEN)make$(RESET)                  — check/install dependencies, then build (release)\n"
 	@printf "  $(GREEN)make run$(RESET)              — build and run (N=1m, N=3m, N=lots…; ARGS=\"--vsync\")\n"
 	@printf "  $(GREEN)make compute-test$(RESET)     — GPU compute self-test on N values\n"
+	@printf "  $(GREEN)make init-test$(RESET)        — check the init shader (sphere + cube) on a test buffer\n"
 	@printf "  $(GREEN)make debug$(RESET)            — debug build + run with the validation layer\n"
 	@printf "  $(GREEN)make test$(RESET)             — unit tests\n"
 	@printf "  $(GREEN)make check$(RESET)            — clippy (warnings as errors) + fmt check\n"
@@ -248,6 +258,6 @@ help:
 	@printf "  $(GREEN)make push$(RESET)             — commit and push to GitHub (MSG=\"...\")\n"
 	@printf "  $(GREEN)make clean / fclean / re$(RESET)\n"
 	@printf "\n$(CYAN)  Usage:$(RESET)\n"
-	@printf "  $(YELLOW)./$(BIN) [count] [--vsync] [--compute-test]$(RESET)\n\n"
+	@printf "  $(YELLOW)./$(BIN) [count] [--vsync] [--compute-test | --init-test]$(RESET)\n\n"
 
-.PHONY: all deps $(NAME) run compute-test debug test check fmt spv sdk learn issues issues-sync env cloc list push banner clean fclean re help
+.PHONY: all deps $(NAME) run compute-test init-test debug test check fmt spv sdk learn issues issues-sync env cloc list push banner clean fclean re help

@@ -155,3 +155,65 @@ memory is the GPU's "own" fast memory. On the M2, CPU and GPU share **one** pool
 (unified memory): there is no separate card memory and no bus between them, so
 device-local and host-visible are physically the same memory and the gap mostly vanishes.
 (It's not about flushing — that's visibility, § 3's barrier.)
+
+## Section 5
+
+**A-5.1** C's `rand()` keeps **hidden shared state** that changes on every call; a million
+invocations calling it at once would all read and write that one state — the § 2 race —
+and serialising them would destroy the parallelism. The init shader uses a **hash
+function** (PCG) on the invocation's own id (mixed with a seed). It works because it is
+(1) **stateless/deterministic** — the output depends only on the input, so nothing is
+shared and nobody waits — and (2) **well scrambled** — neighbouring inputs (517, 518)
+give unrelated outputs, so the results look random.
+
+**A-5.2** A bright, dense clump in the centre that thins out towards the edge. With
+`r = u`, half the points have `r < 0.5`, so **about half** the points sit in the inner
+half of the radius — which holds only **1/8** of the volume. That inner region is about
+4× too dense.
+
+**A-5.3** Every invocation hashes the same input, so all get the same three numbers and
+compute the **same position**: a million particles stacked on one single point (it looks
+like one dot, or nothing at all).
+
+**A-5.4** A new buffer holds **leftovers**, not zeros (§ 4). If `life` and `age` aren't
+written, they hold arbitrary bits — possibly NaN. When § 20 starts using them (or
+anything reads the whole struct), those garbage values would make particles die at
+random or poison calculations. Writing every field is what makes the buffer's contents
+fully defined.
+
+**A-5.5** A sphere fills π/6 ≈ **52 %** of the cube around it, so about **48 %** of first
+tries fail. Lanes in a subgroup run in lockstep (§ 2): the subgroup keeps looping until
+its *unluckiest* lane finds a point inside, and lanes that succeeded early sit idle
+(masked off) through every extra round. The direct formula takes the same fixed steps
+for every lane: no loop, no divergence, no waiting for the slowest.
+
+## Section 6
+
+**A-6.1** Nothing is bound as a vertex buffer: the draw is `cmd_draw(count, 1, 0, 0)` with
+no vertex input at all. The vertex shader's built-in `gl_VertexIndex` is 517 for vertex
+517, and it uses it as an index into the particle storage buffer:
+`particles.p[gl_VertexIndex].position` — it **pulls** its own data, the same way a compute
+invocation uses its id.
+
+**A-6.2** With a point list, Vulkan requires the last vertex stage to write
+`gl_PointSize`; without it the point size is undefined. The **validation layer** reports
+it (when running the debug build). What you see depends on the driver: nothing at all,
+1-pixel points by luck, or oversized points.
+
+**A-6.3** It reads `particles.p[1500000]`, which is **past the end** of the buffer (only
+0 … 999,999 exist) — the § 4 out-of-bounds problem in the vertex shader. Undefined:
+garbage positions (stray points scattered anywhere, or none), or a lost device. Nothing
+warns you unless robust buffer access / GPU-assisted validation is on.
+
+**A-6.4** As a vertex buffer it needs: the buffer created with `VERTEX_BUFFER` usage too,
+and a vertex input description in the pipeline (binding with stride 32, an attribute for
+position at offset 0 with format `R32G32B32_SFLOAT`) — a second copy of the layout that
+must match `particle.glsl`. Pulling needs neither: the shader includes the one struct
+definition and reads whatever fields it wants (e.g. velocity or age later for colour),
+from any particle. One layout, one source of truth.
+
+**A-6.5** Disc area ≈ π × 200² ≈ 125,700 pixels; 1,000,000 ÷ 125,700 ≈ **8 points per
+pixel** on average (more in the middle, where the sphere is thickest). The GPU runs the
+vertex shader for all million points and the fragment work for every point that lands on
+screen, but you see at most one per pixel (with the depth test, the nearest): roughly
+**7 of every 8 points' pixel work is wasted** — overdraw, § 14's topic.
