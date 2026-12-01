@@ -2,7 +2,7 @@
 section: 3
 slug: compute-shaders
 tier: T2
-status: not-started
+status: done
 prereqs: [2]
 terms: [compute shader, compute pipeline, storage buffer, SSBO, bind point, specialisation constant, readonly / writeonly, test buffer, readback]
 ---

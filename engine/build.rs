@@ -26,7 +26,7 @@ fn main() {
         let path = entry.expect("readable directory entry").path();
         let is_shader = matches!(
             path.extension().and_then(|e| e.to_str()),
-            Some("vert" | "frag")
+            Some("vert" | "frag" | "comp") // .comp: particle_system § 3
         );
         if !is_shader {
             continue;

@@ -236,3 +236,71 @@ dispatch. Never used for particle data.
 **Precise:** GPU writes → barrier (shader write → host read) → fence wait → map and read.
 Slow; for tests and debugging only.
 **Introduced in:** § 3
+
+---
+
+## Section 4 — The particle buffer and its memory layout
+
+### std430
+**Plain:** the rule for how a storage buffer's contents are laid out in bytes.
+**Precise:** GLSL layout qualifier for storage buffers (from GLSL 4.30): scalars align 4,
+`vec2` 8, `vec3`/`vec4` 16 (`vec3` size 12); structs align to their largest member and
+are padded to a multiple of it.
+**Introduced in:** § 4
+
+### alignment
+**Plain:** the multiple of bytes a value must start on.
+**Precise:** a value with alignment *n* must sit at an offset divisible by *n*.
+**Introduced in:** § 4
+
+### padding
+**Plain:** unused bytes left so the next value starts in the right place.
+**Precise:** bytes inserted between members (or at a struct's end) to satisfy alignment.
+Both Rust and GLSL must agree where it is.
+**Introduced in:** § 4
+
+### stride
+**Plain:** how far apart two neighbouring array elements are, in bytes.
+**Precise:** element size including trailing padding; element `i` starts at `i × stride`.
+**Introduced in:** § 4
+
+### repr(C)
+**Plain:** "lay this Rust struct out like C would": fields in order.
+**Precise:** `#[repr(C)]` — C-compatible layout: declaration order, each field aligned to
+its own alignment. Default Rust layout may reorder fields.
+**Introduced in:** § 4
+
+### unified memory
+**Plain:** one pool of memory shared by the CPU and the GPU.
+**Precise:** no separate video memory: every memory type is physically the same RAM
+(Apple M-series, integrated GPUs). Device-local and host-visible can be the same type.
+**Introduced in:** § 4
+
+### device-local memory
+**Plain:** the memory the GPU reads fastest.
+**Precise:** `MemoryPropertyFlags::DEVICE_LOCAL`; on a graphics card, its own VRAM
+(across from the CPU's RAM on the PCIe bus). `StorageMemory::Gpu`.
+**Introduced in:** § 4
+
+### maxStorageBufferRange
+**Plain:** the most bytes one storage buffer binding can cover.
+**Precise:** `VkPhysicalDeviceLimits::maxStorageBufferRange`; guaranteed ≥ 2²⁷ (128 MiB).
+**Introduced in:** § 4
+
+### maxMemoryAllocationSize
+**Plain:** the biggest single block of memory the driver will hand out.
+**Precise:** `VkPhysicalDeviceMaintenance3Properties::maxMemoryAllocationSize`; guaranteed
+≥ 2³⁰ (1 GiB).
+**Introduced in:** § 4
+
+### uninitialised memory
+**Plain:** memory nobody has written yet — it holds leftovers, not zeros.
+**Precise:** contents of a new allocation are undefined; reading them gives arbitrary
+values, possibly NaN for floats.
+**Introduced in:** § 4
+
+### AoS / SoA
+**Plain:** one row per particle (all its fields together) vs one list per field.
+**Precise:** *array of structs* vs *struct of arrays*; same data, different memory order,
+different access patterns and speed.
+**Introduced in:** § 4

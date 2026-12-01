@@ -75,6 +75,26 @@ impl Buffer {
         Ok(ptr.cast::<u8>())
     }
 
+    /// particle_system § 3: copies the first `size` bytes out to the CPU (map, copy,
+    /// unmap). For test readback only.
+    ///
+    /// # Safety
+    /// The memory must be `HOST_VISIBLE | HOST_COHERENT`, not mapped elsewhere, and
+    /// the GPU's writes to it finished and made visible to the host (fence + barrier).
+    pub(crate) unsafe fn read_bytes(
+        &self,
+        device: &Device,
+        size: vk::DeviceSize,
+    ) -> Result<Vec<u8>, GpuError> {
+        // SAFETY: forwarded from the caller; the slice covers exactly `size` mapped bytes.
+        unsafe {
+            let ptr = device.map_memory(self.memory, 0, size, vk::MemoryMapFlags::empty())?;
+            let bytes = std::slice::from_raw_parts(ptr.cast::<u8>(), size as usize).to_vec();
+            device.unmap_memory(self.memory);
+            Ok(bytes)
+        }
+    }
+
     /// Destroys the buffer, then frees its memory.
     ///
     /// # Safety

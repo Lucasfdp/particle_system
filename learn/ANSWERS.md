@@ -115,3 +115,43 @@ the shader (which uses a push-constant block in the compute stage) meets the lay
 its own and never sees the layout, so compilation succeeds. The validation layer reports
 that the shader's push-constant block isn't covered by a range for `COMPUTE`.
 `cmd_push_constants` with `COMPUTE` would also be flagged later, but creation fails first.
+
+## Section 4
+
+**A-4.1** Size **32**, stride **32**. `a` at 0–11; **bytes 12–15 unused** because `b`
+is a `vec3`, which must start on a multiple of 16; `b` at 16–27; **bytes 28–31 unused**
+because a struct's size is rounded up to its alignment (16, from the `vec3`s), so the
+next array element starts on a multiple of 16. 24 bytes of data, 8 of padding.
+
+**A-4.2** Put each 4-byte field in the gap after a `vec3`:
+```glsl
+struct Particle {
+    vec3  position;  // 0
+    uint  colour;    // 12
+    vec3  velocity;  // 16
+    float mass;      // 28
+};                   // 32, no padding
+```
+(`colour` and `mass` can swap places — any 4-byte scalar fits either gap.)
+
+**A-4.3** The buffer is **24,000 bytes**. The shader reads particle `i` at `i × 32`, so a
+whole particle fits while `i × 32 + 32 ≤ 24,000` → **particles 0 … 749** are complete.
+Particles 750 … 999 (a quarter) lie partly or wholly **past the end of the buffer**:
+out-of-bounds reads and writes. Depending on the driver: garbage values, writes into
+someone else's memory, nothing at all, or a lost device. Validation doesn't see it —
+the shader indexes freely; GPU-assisted validation or robust buffer access can catch it.
+
+**A-4.4** 5,000,000 × 32 = 160,000,000 bytes ≈ 152.6 MiB > 128 MiB. The program should
+**refuse before creating anything**: print that 5M particles need 152.6 MiB but this GPU
+allows 128 MiB per storage buffer (≈ 4.19M particles), and exit with an error (or offer
+the maximum). Without the check, the descriptor write with a range above the limit is a
+validation error, and without validation the shader may only see part of the buffer — the
+particles past 128 MiB would be undefined.
+
+**A-4.5** On a PC the graphics card has its own memory chips right next to the GPU, on a
+very wide private connection. System RAM is on the other side of the PCIe bus, which is
+much narrower and slower — a GPU reading across it can be 10–20× slower. So device-local
+memory is the GPU's "own" fast memory. On the M2, CPU and GPU share **one** pool of memory
+(unified memory): there is no separate card memory and no bus between them, so
+device-local and host-visible are physically the same memory and the gap mostly vanishes.
+(It's not about flushing — that's visibility, § 3's barrier.)

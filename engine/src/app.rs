@@ -2,6 +2,7 @@
 //! calls, and the small types an app uses to talk back — `Gfx` at setup, `Frame`
 //! every frame, and handles instead of GPU objects.
 
+use crate::compute::{ComputeShader, StorageMemory};
 use crate::defaults::{DEFAULT_SHADERS, SKY_SHADERS};
 use crate::gpu::GpuContext;
 use crate::input::Input;
@@ -51,6 +52,14 @@ pub struct MeshId(pub(crate) usize);
 /// 1×1 white texture, used by `Frame::draw`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TextureId(pub(crate) usize);
+
+/// A compute pipeline made by `Gfx::create_compute` (particle_system § 3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ComputeId(pub(crate) usize);
+
+/// A storage buffer made by `Gfx::create_storage` (particle_system § 3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StorageId(pub(crate) usize);
 
 /// The app's access to the GPU during `setup`.
 pub struct Gfx<'a> {
@@ -156,6 +165,49 @@ impl Gfx<'_> {
     /// Facts about the GPU and swapchain, for printing.
     pub fn info(&self) -> GpuInfo {
         self.gpu.info()
+    }
+
+    /// particle_system § 3: builds a compute pipeline from `shader`. Fails if its
+    /// local size is above this GPU's limit (`GpuInfo::max_workgroup_invocations`).
+    pub fn create_compute(&mut self, shader: &ComputeShader<'_>) -> Result<ComputeId, RunError> {
+        Ok(ComputeId(self.gpu.create_compute(shader)?))
+    }
+
+    /// particle_system § 3: a storage buffer of `bytes` bytes (never 0) in `memory`.
+    pub fn create_storage(
+        &mut self,
+        bytes: u64,
+        memory: StorageMemory,
+    ) -> Result<StorageId, RunError> {
+        Ok(StorageId(self.gpu.create_storage(bytes, memory)?))
+    }
+
+    /// particle_system § 3: which storage buffers `compute` works on — binding 0 is
+    /// `buffers[0]`, and so on. Call at setup (it waits for the GPU).
+    pub fn bind_storage(
+        &mut self,
+        compute: ComputeId,
+        buffers: &[StorageId],
+    ) -> Result<(), RunError> {
+        let ids: Vec<usize> = buffers.iter().map(|b| b.0).collect();
+        Ok(self.gpu.bind_compute(compute.0, &ids)?)
+    }
+
+    /// particle_system § 3: runs `compute` once on `workgroups` workgroups with
+    /// `push` as its push constants, and waits for it to finish. Setup and tests only.
+    pub fn dispatch_once(
+        &mut self,
+        compute: ComputeId,
+        push: &[u8],
+        workgroups: u32,
+    ) -> Result<(), RunError> {
+        Ok(self.gpu.dispatch_once(compute.0, push, workgroups)?)
+    }
+
+    /// particle_system § 3: copies a `StorageMemory::Readable` buffer back to the
+    /// CPU (tests only). Errors for `StorageMemory::Gpu` buffers.
+    pub fn read_storage(&mut self, buffer: StorageId) -> Result<Vec<u8>, RunError> {
+        Ok(self.gpu.read_storage(buffer.0)?)
     }
 }
 

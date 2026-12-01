@@ -15,7 +15,8 @@ use ash::{Device, Entry, Instance, ext, khr, vk};
 use raw_window_handle::{HandleError, HasDisplayHandle, HasWindowHandle};
 
 use crate::app::{Frame, GpuInfo, MeshId, Overlay, PipelineId, TextureId};
-use crate::buffer::Uploader;
+use crate::buffer::{Buffer, Uploader};
+use crate::compute::{ComputePipeline, ComputeShader, StorageMemory, compute_to_host_barrier};
 use crate::defaults::TEXT_SHADERS;
 use crate::depth::DepthImage;
 use crate::frames::{self, Draw, DrawList, FRAMES_IN_FLIGHT, FrameTarget, Frames, ProbePass};
@@ -124,6 +125,10 @@ pub(crate) struct GpuContext {
     textures: Textures,
     // Owned here, handed out to the app as `PipelineId(i)` / `MeshId(i)` (§ 8).
     pipelines: Vec<Pipeline>,
+    /// particle_system § 3: compute pipelines (`ComputeId` indexes this).
+    computes: Vec<ComputePipeline>,
+    /// particle_system § 3: storage buffers (`StorageId` indexes this): buffer, size, memory.
+    storage: Vec<(Buffer, vk::DeviceSize, StorageMemory)>,
     /// `None` = destroyed (§ 19). Slots are never reused, so an old `MeshId` can
     /// only ever fail, never draw a different mesh.
     meshes: Vec<Option<Mesh>>,
@@ -360,6 +365,8 @@ impl GpuContext {
             depth,
             textures,
             pipelines: Vec::new(),
+            computes: Vec::new(),
+            storage: Vec::new(),
             meshes: Vec::new(),
             probe,
             environment,
@@ -493,6 +500,119 @@ impl GpuContext {
     }
 
     /// Uploads a mesh to device-local memory and returns its ticket.
+    /// particle_system § 3: builds a compute pipeline. Refuses a local size this GPU
+    /// can't run (§ 2's limits) instead of letting pipeline creation fail obscurely.
+    pub(crate) fn create_compute(&mut self, shader: &ComputeShader<'_>) -> Result<usize, GpuError> {
+        let limits = self.properties().limits;
+        if shader.local_size == 0
+            || shader.local_size > limits.max_compute_work_group_invocations
+            || shader.local_size > limits.max_compute_work_group_size[0]
+        {
+            return Err(GpuError::Unsupported(
+                "compute local size is 0 or above this GPU's workgroup limit",
+            ));
+        }
+        let pipeline = ComputePipeline::new(&self.device, shader)?;
+        self.computes.push(pipeline);
+        Ok(self.computes.len() - 1)
+    }
+
+    /// particle_system § 3: a storage buffer of `size` bytes in `memory`. Never
+    /// zero-sized (invalid in Vulkan, Q-1.5).
+    pub(crate) fn create_storage(
+        &mut self,
+        size: vk::DeviceSize,
+        memory: StorageMemory,
+    ) -> Result<usize, GpuError> {
+        if size == 0 {
+            return Err(GpuError::Unsupported("a storage buffer of 0 bytes"));
+        }
+        let buffer = Buffer::new(
+            &self.device,
+            &self.memory_types,
+            size,
+            vk::BufferUsageFlags::STORAGE_BUFFER,
+            memory.flags(),
+        )?;
+        self.storage.push((buffer, size, memory));
+        Ok(self.storage.len() - 1)
+    }
+
+    /// particle_system § 3: points a compute pipeline's set 0 at these storage
+    /// buffers, in binding order. Waits for the GPU first: a frame in flight may be
+    /// using the set.
+    pub(crate) fn bind_compute(
+        &mut self,
+        compute: usize,
+        buffers: &[usize],
+    ) -> Result<(), GpuError> {
+        let pipeline = self.computes.get(compute).ok_or(GpuError::UnknownHandle)?;
+        let handles = buffers
+            .iter()
+            .map(|&id| self.storage.get(id).map(|(b, _, _)| b.handle))
+            .collect::<Option<Vec<_>>>()
+            .ok_or(GpuError::UnknownHandle)?;
+        // SAFETY: after the wait nothing submitted uses the set.
+        unsafe {
+            self.device.device_wait_idle()?;
+            pipeline.bind_buffers(&self.device, &handles)
+        }
+    }
+
+    /// particle_system § 3: runs `workgroups` workgroups of `compute` once and
+    /// **waits** until the GPU has finished — setup and tests only, never per frame.
+    /// Ends with a barrier making the writes visible to the host, so a `read_storage`
+    /// right after sees them.
+    pub(crate) fn dispatch_once(
+        &mut self,
+        compute: usize,
+        push: &[u8],
+        workgroups: u32,
+    ) -> Result<(), GpuError> {
+        let pipeline = self.computes.get(compute).ok_or(GpuError::UnknownHandle)?;
+        let uploader = Uploader {
+            device: &self.device,
+            memory_types: &self.memory_types,
+            pool: self.frames.pool(),
+            queue: self.queue,
+        };
+        uploader.run_once(|device, cmd| {
+            // SAFETY: `cmd` is recording; the pipeline and its buffers outlive the
+            // wait inside `run_once`.
+            unsafe {
+                pipeline.record(device, cmd, push, workgroups);
+                device.cmd_pipeline_barrier(
+                    cmd,
+                    vk::PipelineStageFlags::COMPUTE_SHADER,
+                    vk::PipelineStageFlags::HOST,
+                    vk::DependencyFlags::empty(),
+                    &[compute_to_host_barrier()],
+                    &[],
+                    &[],
+                );
+            }
+        })
+    }
+
+    /// particle_system § 3: copies a `Readable` storage buffer to the CPU. Waits for
+    /// the GPU first. Refuses `Gpu` buffers: the CPU can't see them (and particles
+    /// must never come back to RAM anyway).
+    pub(crate) fn read_storage(&mut self, id: usize) -> Result<Vec<u8>, GpuError> {
+        let (buffer, size, memory) = self.storage.get(id).ok_or(GpuError::UnknownHandle)?;
+        if *memory != StorageMemory::Readable {
+            return Err(GpuError::Unsupported(
+                "reading a GPU-only storage buffer back to the CPU",
+            ));
+        }
+        // SAFETY: Readable = HOST_VISIBLE | HOST_COHERENT, never kept mapped; after
+        // the wait every submitted write has finished (dispatch_once's barrier made
+        // its writes visible to the host).
+        unsafe {
+            self.device.device_wait_idle()?;
+            buffer.read_bytes(&self.device, *size)
+        }
+    }
+
     pub(crate) fn create_mesh(&mut self, data: &MeshData) -> Result<MeshId, GpuError> {
         let uploader = Uploader {
             device: &self.device,
@@ -858,6 +978,12 @@ impl Drop for GpuContext {
             }
             for pipeline in &self.pipelines {
                 pipeline.destroy(&self.device);
+            }
+            for compute in &self.computes {
+                compute.destroy(&self.device);
+            }
+            for (buffer, _, _) in &self.storage {
+                buffer.destroy(&self.device);
             }
             self.probe.destroy(&self.device);
             // Before `inputs`: the texture sets were made with its set-1 layout.

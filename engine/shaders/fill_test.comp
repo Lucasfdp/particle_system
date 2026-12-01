@@ -1,0 +1,21 @@
+#version 450
+// particle_system § 3 — the compute self-test: write id × 2 into box id.
+// Not particle data: a throwaway job whose answer is known, read back by the CPU.
+
+layout(local_size_x_id = 0) in; // workgroup size: specialisation constant 0, set from Rust
+
+layout(std430, set = 0, binding = 0) writeonly buffer Values {
+    uint values[]; // as long as the bound buffer
+} data;
+
+layout(push_constant) uniform Push {
+    uint count; // how many values are real (§ 2's bounds guard)
+} push;
+
+void main() {
+    uint id = gl_GlobalInvocationID.x;
+    if (id >= push.count) {
+        return;
+    }
+    data.values[id] = id * 2u;
+}

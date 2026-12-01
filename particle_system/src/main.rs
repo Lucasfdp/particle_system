@@ -7,7 +7,7 @@ use std::process::ExitCode;
 
 use engine::{
     App, DispatchSize, Flow, FpsCounter, Frame, Gfx, GpuInfo, Input, Key, PresentPreference,
-    RunError, WindowConfig, run, text_size,
+    RunError, WindowConfig, run, run_compute_test, text_size,
 };
 
 use count::{Count, commas, parse_count, with_commas};
@@ -21,24 +21,29 @@ const BACKGROUND: [f32; 4] = [0.02, 0.02, 0.04, 1.0];
 const ZERO_MESSAGE: &str = "Well..... This is what you asked for";
 
 const USAGE: &str = "\
-usage: particle_system [count] [--vsync]
+usage: particle_system [count] [--vsync] [--compute-test]
   count    how many particles (default 1,000,000), e.g.
            1000000  1_000_000  500k  3m  1.5m  1e6  2^20  pi  42  lots  max
-  --vsync  cap fps at the screen's refresh rate (default: uncapped)";
+  --vsync  cap fps at the screen's refresh rate (default: uncapped)
+  --compute-test  run the GPU compute self-test on [count] values, print the result, exit";
 
 /// What was asked for on the command line.
 struct Options {
     count: Count,
     present: PresentPreference,
+    /// § 3: run the compute self-test instead of the particle system.
+    compute_test: bool,
 }
 
 /// Reads the arguments (without the program name). `Err` holds the message to print.
 fn parse_args(args: impl Iterator<Item = String>) -> Result<Options, String> {
     let mut count = None;
     let mut present = PresentPreference::Uncapped;
+    let mut compute_test = false;
     for arg in args {
         match arg.as_str() {
             "--vsync" => present = PresentPreference::Vsync,
+            "--compute-test" => compute_test = true,
             "-h" | "--help" => return Err(String::new()),
             _ if count.is_some() => return Err(format!("unexpected argument '{arg}'")),
             _ => count = Some(parse_count(&arg)?),
@@ -48,11 +53,19 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Options, String> {
         value: DEFAULT_COUNT,
         note: None,
     });
-    Ok(Options { count, present })
+    Ok(Options {
+        count,
+        present,
+        compute_test,
+    })
 }
 
 struct Particles {
     count: u32,
+    /// § 3: run the compute self-test in `setup`, then quit on the first frame.
+    compute_test: bool,
+    /// Set by a failed self-test, so `main` can exit with an error code.
+    failed: std::rc::Rc<std::cell::Cell<bool>>,
     fps: FpsCounter,
     /// The latest title, rebuilt when the fps counter gives a reading (twice a second).
     title: String,
@@ -62,9 +75,38 @@ impl Particles {
     fn new(count: u32) -> Self {
         Particles {
             count,
+            compute_test: false,
+            failed: Default::default(),
             fps: FpsCounter::new(0.5),
             title: format!("particle_system — {} particles", with_commas(count)),
         }
+    }
+}
+
+impl Particles {
+    /// § 3 checkpoint: fill a test buffer on the GPU and check every value.
+    fn run_compute_test(&self, gfx: &mut Gfx<'_>) -> Result<(), RunError> {
+        if self.count == 0 {
+            println!("compute test: 0 values — nothing to test");
+            return Ok(());
+        }
+        let test = run_compute_test(gfx, self.count, LOCAL_SIZE)?;
+        match test.first_wrong {
+            None => println!(
+                "compute test: OK ({} values, {} workgroups of {LOCAL_SIZE})",
+                with_commas(test.count),
+                with_commas(test.dispatch.workgroups)
+            ),
+            Some((index, found)) => {
+                println!(
+                    "compute test: FAILED at value {} (found {found}, expected {})",
+                    with_commas(index),
+                    u64::from(index) * 2
+                );
+                self.failed.set(true);
+            }
+        }
+        Ok(())
     }
 }
 
@@ -75,11 +117,14 @@ impl App for Particles {
         for line in compute_report(&gfx.info(), self.count) {
             println!("{line}");
         }
+        if self.compute_test {
+            self.run_compute_test(gfx)?;
+        }
         Ok(())
     }
 
     fn update(&mut self, input: &Input, dt: f32, _gfx: &mut Gfx<'_>) -> Flow {
-        if input.pressed(Key::Escape) {
+        if input.pressed(Key::Escape) || self.compute_test {
             return Flow::Exit;
         }
         if let Some(reading) = self.fps.tick(dt) {
@@ -182,7 +227,11 @@ fn main() -> ExitCode {
         height: 800,
         present: options.present,
     };
-    match run(config, Particles::new(options.count.value)) {
+    let mut app = Particles::new(options.count.value);
+    app.compute_test = options.compute_test;
+    let failed = app.failed.clone();
+    match run(config, app) {
+        Ok(()) if failed.get() => ExitCode::FAILURE,
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("particle_system: {e}");
@@ -220,5 +269,13 @@ mod tests {
     fn two_counts_or_junk_are_errors() {
         assert!(parse_args(args(&["1m", "2m"])).is_err());
         assert!(parse_args(args(&["lots of them"])).is_err());
+    }
+
+    #[test]
+    fn compute_test_flag() {
+        let options = parse_args(args(&["--compute-test", "1000"])).unwrap();
+        assert!(options.compute_test);
+        assert_eq!(options.count.value, 1000);
+        assert!(!parse_args(args(&[])).unwrap().compute_test);
     }
 }
