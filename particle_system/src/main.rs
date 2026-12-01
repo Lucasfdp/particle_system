@@ -2,15 +2,17 @@
 //! engine, the particle count from the command line, honest fps in the title.
 
 mod count;
+mod particle;
 
 use std::process::ExitCode;
 
 use engine::{
     App, DispatchSize, Flow, FpsCounter, Frame, Gfx, GpuInfo, Input, Key, PresentPreference,
-    RunError, WindowConfig, run, run_compute_test, text_size,
+    RunError, StorageId, StorageMemory, WindowConfig, run, run_compute_test, text_size,
 };
 
 use count::{Count, commas, parse_count, with_commas};
+use particle::{PARTICLE_BYTES, buffer_bytes, mib};
 
 const DEFAULT_COUNT: u32 = 1_000_000;
 /// Invocations per workgroup for the particle shaders (§ 2). A starting guess:
@@ -62,6 +64,10 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Options, String> {
 
 struct Particles {
     count: u32,
+    /// § 4: the particle buffer, in GPU memory only. `None` for a count of 0 (a
+    /// 0-byte buffer is invalid) and before `setup`. Read by the shaders from § 5.
+    #[allow(dead_code)]
+    buffer: Option<StorageId>,
     /// § 3: run the compute self-test in `setup`, then quit on the first frame.
     compute_test: bool,
     /// Set by a failed self-test, so `main` can exit with an error code.
@@ -75,6 +81,7 @@ impl Particles {
     fn new(count: u32) -> Self {
         Particles {
             count,
+            buffer: None,
             compute_test: false,
             failed: Default::default(),
             fps: FpsCounter::new(0.5),
@@ -118,8 +125,9 @@ impl App for Particles {
             println!("{line}");
         }
         if self.compute_test {
-            self.run_compute_test(gfx)?;
+            return self.run_compute_test(gfx);
         }
+        self.buffer = create_particle_buffer(gfx, self.count)?;
         Ok(())
     }
 
@@ -150,6 +158,41 @@ impl App for Particles {
             frame.draw_text(ZERO_MESSAGE, position, scale, [0.85, 0.85, 0.9]);
         }
     }
+}
+
+/// § 4: checks `count` particles fit this GPU, then creates their buffer in GPU
+/// memory — never RAM: no staging, no mapping, nothing written by the CPU.
+/// Nothing at all for a count of 0.
+fn create_particle_buffer(gfx: &mut Gfx<'_>, count: u32) -> Result<Option<StorageId>, RunError> {
+    if count == 0 {
+        return Ok(None);
+    }
+    let info = gfx.info();
+    let bytes = buffer_bytes(
+        count,
+        info.max_storage_buffer_range,
+        info.max_memory_allocation_size,
+    )
+    .map_err(|too_big| {
+        RunError::app(format!(
+            "{} particles need {} MiB, but this GPU's {} is {} MiB (at most {} particles)",
+            with_commas(count),
+            mib(too_big.bytes),
+            too_big.which,
+            mib(too_big.limit),
+            commas(too_big.max_count())
+        ))
+    })?;
+    let buffer = gfx.create_storage(bytes, StorageMemory::Gpu)?;
+    println!(
+        "particles: {} × {PARTICLE_BYTES} B = {} MiB in GPU memory (limit {} MiB per buffer)",
+        with_commas(count),
+        mib(bytes),
+        mib(info
+            .max_storage_buffer_range
+            .min(info.max_memory_allocation_size))
+    );
+    Ok(Some(buffer))
 }
 
 /// § 2: the GPU, its compute limits, and how `count` particles split into

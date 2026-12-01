@@ -102,7 +102,7 @@ fps target, every change measurable. It is a poor vehicle for physics depth
 | 1 | `01-a-new-app-on-the-old-engine.md` | A new app on the old engine | T1 | done | `particle_system` app opens a window; uncapped FPS in the title; particle count from the command line |
 | 2 | `02-thinking-in-parallel.md` | How a GPU runs a million things at once | T2 | done | Startup prints the device's compute limits and the dispatch size for N particles |
 | 3 | `03-compute-shaders.md` | Programs that compute instead of draw | T2 | done | Engine compute pipeline; a compute shader fills a test buffer |
-| 4 | `04-particle-buffer-layout.md` | The particle buffer and its memory layout | T2 | written | Device-local particle buffer sized from N; Rust ↔ GLSL layout checked |
+| 4 | `04-particle-buffer-layout.md` | The particle buffer and its memory layout | T2 | done | Device-local particle buffer sized from N; Rust ↔ GLSL layout checked |
 | | **Phase 2 · Particles on screen** | | | | |
 | 5 | `05-creating-particles-on-the-gpu.md` | Creating particles without touching RAM | T1 | not written | Init compute shader: sphere / cube, switched by a key |
 | 6 | `06-drawing-points.md` | Drawing a million points | T1 | not written | Vertex shader reads the particle buffer; sphere of points on screen |
@@ -131,7 +131,7 @@ to be hard. Creativity extras get their own sections once chosen (after § 17).
 ## Defence prep
 <!-- Populated as sections complete. Source: DECISIONS.md + section traps. -->
 - Interop in Vulkan: what replaces OpenCL's acquire/release (§ 7, DECISIONS.md).
-- "Never in RAM": show that no particle data ever exists on the CPU side (§§ 4–5).
+- "Never in RAM" (§ 4): (1) `StorageMemory::Gpu` = `DEVICE_LOCAL` only — never host-visible, no staging, the CPU can't map it; (2) `read_storage` refuses `Gpu` buffers; (3) `ParticleLayout` is never built — only its size is used. § 5 adds: the init compute shader is the only writer.
 
 ## Deferred / v2
 - Separate compute queue (async compute) — only if § 12's measurements show the GPU idling.

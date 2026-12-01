@@ -240,6 +240,11 @@ pub struct GpuInfo {
     /// Invocations the hardware runs in lockstep: 32 on Apple and NVIDIA, 32 or 64
     /// on AMD, 8–32 on Intel.
     pub subgroup_size: u32,
+    /// particle_system § 4: most bytes one storage-buffer binding may cover
+    /// (guaranteed ≥ 128 MiB).
+    pub max_storage_buffer_range: u64,
+    /// Biggest single memory allocation the driver accepts (guaranteed ≥ 1 GiB).
+    pub max_memory_allocation_size: u64,
 }
 
 /// One requested draw, as the app described it (tickets + plain numbers).

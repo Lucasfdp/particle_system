@@ -527,6 +527,13 @@ impl GpuContext {
         if size == 0 {
             return Err(GpuError::Unsupported("a storage buffer of 0 bytes"));
         }
+        // § 4: the app should check first (with a friendlier message); this is the
+        // engine's own guard so no app can ask for an allocation the driver refuses.
+        if size > self.extra_properties().max_memory_allocation_size {
+            return Err(GpuError::Unsupported(
+                "storage buffer bigger than this GPU's largest allocation",
+            ));
+        }
         let buffer = Buffer::new(
             &self.device,
             &self.memory_types,
@@ -549,9 +556,17 @@ impl GpuContext {
         let pipeline = self.computes.get(compute).ok_or(GpuError::UnknownHandle)?;
         let handles = buffers
             .iter()
-            .map(|&id| self.storage.get(id).map(|(b, _, _)| b.handle))
+            .map(|&id| self.storage.get(id))
             .collect::<Option<Vec<_>>>()
             .ok_or(GpuError::UnknownHandle)?;
+        // § 4: bindings cover the whole buffer, so each must fit the range limit.
+        let range = vk::DeviceSize::from(self.properties().limits.max_storage_buffer_range);
+        if handles.iter().any(|(_, size, _)| *size > range) {
+            return Err(GpuError::Unsupported(
+                "storage buffer bigger than this GPU's maxStorageBufferRange",
+            ));
+        }
+        let handles: Vec<_> = handles.iter().map(|(b, _, _)| b.handle).collect();
         // SAFETY: after the wait nothing submitted uses the set.
         unsafe {
             self.device.device_wait_idle()?;
@@ -912,6 +927,7 @@ impl GpuContext {
     }
     /// Facts about the GPU and swapchain, as plain values for the app to print.
     pub(crate) fn info(&self) -> GpuInfo {
+        let extra = self.extra_properties();
         let props = self.properties();
         let v = props.api_version;
         GpuInfo {
@@ -938,22 +954,31 @@ impl GpuContext {
             max_workgroup_size: props.limits.max_compute_work_group_size,
             max_workgroup_count: props.limits.max_compute_work_group_count,
             max_shared_memory: props.limits.max_compute_shared_memory_size,
-            subgroup_size: self.subgroup_size(),
+            subgroup_size: extra.subgroup_size,
+            max_storage_buffer_range: u64::from(props.limits.max_storage_buffer_range),
+            max_memory_allocation_size: extra.max_memory_allocation_size,
         }
     }
 
-    /// Subgroup size isn't in the plain limits: it comes from an extra struct chained
-    /// onto the "properties 2" query (Vulkan 1.1+; the instance asks for 1.2).
-    fn subgroup_size(&self) -> u32 {
+    /// Numbers that aren't in the plain limits: they come from extra structs
+    /// chained onto the "properties 2" query (Vulkan 1.1+; the instance asks for 1.2),
+    /// all filled by one call.
+    fn extra_properties(&self) -> ExtraProperties {
         let mut subgroup = vk::PhysicalDeviceSubgroupProperties::default();
-        let mut props = vk::PhysicalDeviceProperties2::default().push_next(&mut subgroup);
+        let mut maintenance3 = vk::PhysicalDeviceMaintenance3Properties::default();
+        let mut props = vk::PhysicalDeviceProperties2::default()
+            .push_next(&mut subgroup)
+            .push_next(&mut maintenance3);
         // SAFETY: `physical_device` came from this instance, which is still alive;
-        // `subgroup` outlives the call.
+        // the chained structs outlive the call.
         unsafe {
             self.instance
                 .get_physical_device_properties2(self.physical_device, &mut props)
         };
-        subgroup.subgroup_size
+        ExtraProperties {
+            subgroup_size: subgroup.subgroup_size,
+            max_memory_allocation_size: maintenance3.max_memory_allocation_size,
+        }
     }
 
     fn properties(&self) -> vk::PhysicalDeviceProperties {
@@ -963,6 +988,12 @@ impl GpuContext {
                 .get_physical_device_properties(self.physical_device)
         }
     }
+}
+
+/// § 2 + § 4: the numbers `extra_properties` reads in one query.
+struct ExtraProperties {
+    subgroup_size: u32,
+    max_memory_allocation_size: vk::DeviceSize,
 }
 
 impl Drop for GpuContext {

@@ -38,6 +38,8 @@ enum ErrorKind {
     EventLoop(EventLoopError),
     Window(OsError),
     Gpu(GpuError),
+    /// particle_system § 4: the app's own reason to stop (e.g. too many particles).
+    App(String),
 }
 
 impl fmt::Display for RunError {
@@ -46,11 +48,19 @@ impl fmt::Display for RunError {
             ErrorKind::EventLoop(e) => write!(f, "event loop error: {e}"),
             ErrorKind::Window(e) => write!(f, "could not create window: {e}"),
             ErrorKind::Gpu(e) => write!(f, "GPU error: {e}"),
+            ErrorKind::App(message) => write!(f, "{message}"),
         }
     }
 }
 
 impl std::error::Error for RunError {}
+
+impl RunError {
+    /// An error the app reports itself, e.g. from `App::setup` (particle_system § 4).
+    pub fn app(message: impl Into<String>) -> Self {
+        RunError(ErrorKind::App(message.into()))
+    }
+}
 
 impl From<EventLoopError> for RunError {
     fn from(e: EventLoopError) -> Self {

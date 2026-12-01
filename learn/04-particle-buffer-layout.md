@@ -2,7 +2,7 @@
 section: 4
 slug: particle-buffer-layout
 tier: T2
-status: not-started
+status: done
 prereqs: [3]
 terms: [std430, alignment, padding, stride, repr(C), unified memory, device-local memory, maxStorageBufferRange, maxMemoryAllocationSize, uninitialised memory, AoS / SoA]
 ---
