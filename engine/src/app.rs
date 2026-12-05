@@ -57,6 +57,10 @@ pub struct TextureId(pub(crate) usize);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ComputeId(pub(crate) usize);
 
+/// A points pipeline made by `Gfx::create_points` (particle_system § 6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PointsId(pub(crate) usize);
+
 /// A storage buffer made by `Gfx::create_storage` (particle_system § 3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StorageId(pub(crate) usize);
@@ -204,6 +208,19 @@ impl Gfx<'_> {
         Ok(self.gpu.dispatch_once(compute.0, push, workgroups)?)
     }
 
+    /// particle_system § 6: a pipeline that draws points pulled from `buffers`
+    /// (no vertex buffer). The vertex shader reads them at set 2 (bindings 0, 1, … in
+    /// this order) by `gl_VertexIndex`, and must write `gl_PointSize`. Set 0 (the
+    /// camera) is available as usual. Draw with `Frame::draw_points`.
+    pub fn create_points(
+        &mut self,
+        shaders: Shaders<'_>,
+        buffers: &[StorageId],
+    ) -> Result<PointsId, RunError> {
+        let ids: Vec<usize> = buffers.iter().map(|b| b.0).collect();
+        Ok(PointsId(self.gpu.create_points(shaders, &ids)?))
+    }
+
     /// particle_system § 3: copies a `StorageMemory::Readable` buffer back to the
     /// CPU (tests only). Errors for `StorageMemory::Gpu` buffers.
     pub fn read_storage(&mut self, buffer: StorageId) -> Result<Vec<u8>, RunError> {
@@ -278,6 +295,8 @@ pub struct Frame {
     pub(crate) aspect: f32,
     pub(crate) camera: Mat4,
     pub(crate) draws: Vec<DrawCall>,
+    /// particle_system § 6: points draws (pipeline, vertex count), drawn before `draws`.
+    pub(crate) points: Vec<(PointsId, u32)>,
     /// The window title the app asked for this frame, if any (§ 19).
     pub(crate) title: Option<String>,
     /// The light (§ 20): direction it shines in (xyz) and strength (w). Default: off.
@@ -320,6 +339,7 @@ impl Frame {
             eye: [0.0, 0.0, 0.0, 1.0],
             instances: Vec::new(),
             instances_dropped: false,
+            points: Vec::new(),
             probe: None,
             reflective: false,
             size: (1.0, 1.0),
@@ -422,6 +442,15 @@ impl Frame {
     /// Background colour (linear RGBA, 0.0–1.0). Default: black.
     pub fn clear(&mut self, colour: [f32; 4]) {
         self.clear_colour = colour;
+    }
+
+    /// particle_system § 6: draws `count` points with `points`, each vertex pulling
+    /// its own data from the pipeline's storage buffers. Drawn before the meshes and
+    /// text of this frame. A count of 0 draws nothing.
+    pub fn draw_points(&mut self, points: PointsId, count: u32) {
+        if count > 0 {
+            self.points.push((points, count));
+        }
     }
 
     /// Draw `mesh` with `pipeline`, placed in the world by `model`, in its vertex

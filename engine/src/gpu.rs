@@ -16,13 +16,19 @@ use raw_window_handle::{HandleError, HasDisplayHandle, HasWindowHandle};
 
 use crate::app::{Frame, GpuInfo, MeshId, Overlay, PipelineId, TextureId};
 use crate::buffer::{Buffer, Uploader};
-use crate::compute::{ComputePipeline, ComputeShader, StorageMemory, compute_to_host_barrier};
+use crate::compute::{
+    COMPUTE_ONCE_READERS, ComputePipeline, ComputeShader, StorageMemory, compute_once_barrier,
+};
 use crate::defaults::TEXT_SHADERS;
 use crate::depth::DepthImage;
-use crate::frames::{self, Draw, DrawList, FRAMES_IN_FLIGHT, FrameTarget, Frames, ProbePass};
+use crate::frames::{
+    self, Draw, DrawList, FRAMES_IN_FLIGHT, FrameTarget, Frames, PointsDraw, ProbePass,
+};
 use crate::mesh::{Mesh, MeshData, Vertex};
 use crate::overlay;
+use crate::pipeline::VertexSource;
 use crate::pipeline::{DrawStyle, Pipeline, Shaders};
+use crate::points::PointsPipeline;
 use crate::probe::{PROBE_SIZE, ReflectionProbe, face_cameras};
 use crate::shader_inputs::{INSTANCE_CAPACITY, MAIN_VIEW, ShaderInputs, push_bytes};
 use crate::spirv::SpirvError;
@@ -127,6 +133,8 @@ pub(crate) struct GpuContext {
     pipelines: Vec<Pipeline>,
     /// particle_system § 3: compute pipelines (`ComputeId` indexes this).
     computes: Vec<ComputePipeline>,
+    /// particle_system § 6: points pipelines pulling from storage (`PointsId`).
+    points: Vec<PointsPipeline>,
     /// particle_system § 3: storage buffers (`StorageId` indexes this): buffer, size, memory.
     storage: Vec<(Buffer, vk::DeviceSize, StorageMemory)>,
     /// `None` = destroyed (§ 19). Slots are never reused, so an old `MeshId` can
@@ -366,6 +374,7 @@ impl GpuContext {
             textures,
             pipelines: Vec::new(),
             computes: Vec::new(),
+            points: Vec::new(),
             storage: Vec::new(),
             meshes: Vec::new(),
             probe,
@@ -496,6 +505,7 @@ impl GpuContext {
             shaders,
             style,
             depth_write,
+            VertexSource::Mesh,
         )
     }
 
@@ -515,6 +525,29 @@ impl GpuContext {
         let pipeline = ComputePipeline::new(&self.device, shader)?;
         self.computes.push(pipeline);
         Ok(self.computes.len() - 1)
+    }
+
+    /// particle_system § 6: a points pipeline whose vertex shader pulls from these
+    /// storage buffers (set 2, bindings in order). Drawing only reads them.
+    pub(crate) fn create_points(
+        &mut self,
+        shaders: Shaders<'_>,
+        buffers: &[usize],
+    ) -> Result<usize, GpuError> {
+        let handles = buffers
+            .iter()
+            .map(|&id| self.storage.get(id).map(|(b, _, _)| b.handle))
+            .collect::<Option<Vec<_>>>()
+            .ok_or(GpuError::UnknownHandle)?;
+        let points = PointsPipeline::new(
+            &self.device,
+            &self.inputs,
+            (self.swapchain.format.format, self.depth.format),
+            shaders,
+            &handles,
+        )?;
+        self.points.push(points);
+        Ok(self.points.len() - 1)
     }
 
     /// particle_system § 3: a storage buffer of `size` bytes in `memory`. Never
@@ -599,9 +632,9 @@ impl GpuContext {
                 device.cmd_pipeline_barrier(
                     cmd,
                     vk::PipelineStageFlags::COMPUTE_SHADER,
-                    vk::PipelineStageFlags::HOST,
+                    COMPUTE_ONCE_READERS,
                     vk::DependencyFlags::empty(),
-                    &[compute_to_host_barrier()],
+                    &[compute_once_barrier()],
                     &[],
                     &[],
                 );
@@ -773,7 +806,17 @@ impl GpuContext {
             layout: self.inputs.pipeline_layout,
             camera_set: self.inputs.camera_set(slot_index, MAIN_VIEW),
             draws: Vec::with_capacity(frame.draws.len()),
+            points: Vec::with_capacity(frame.points.len()),
         };
+        for &(id, count) in &frame.points {
+            let points = self.points.get(id.0).ok_or(GpuError::UnknownHandle)?;
+            list.points.push(PointsDraw {
+                pipeline: points.pipeline.handle,
+                layout: points.layout,
+                set: points.set,
+                count,
+            });
+        }
         let mut in_reflections = Vec::with_capacity(frame.draws.len());
         for call in &frame.draws {
             match (
@@ -1012,6 +1055,9 @@ impl Drop for GpuContext {
             }
             for compute in &self.computes {
                 compute.destroy(&self.device);
+            }
+            for points in &self.points {
+                points.destroy(&self.device);
             }
             for (buffer, _, _) in &self.storage {
                 buffer.destroy(&self.device);

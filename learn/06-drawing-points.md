@@ -2,7 +2,7 @@
 section: 6
 slug: drawing-points
 tier: T1
-status: not-started
+status: done
 prereqs: [5]
 terms: [vertex pulling, gl_VertexIndex, point list, gl_PointSize, non-indexed draw, overdraw]
 ---

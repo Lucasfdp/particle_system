@@ -105,7 +105,7 @@ fps target, every change measurable. It is a poor vehicle for physics depth
 | 4 | `04-particle-buffer-layout.md` | The particle buffer and its memory layout | T2 | done | Device-local particle buffer sized from N; Rust ↔ GLSL layout checked |
 | | **Phase 2 · Particles on screen** | | | | |
 | 5 | `05-creating-particles-on-the-gpu.md` | Creating particles without touching RAM | T1 | done | Init compute shader: sphere / cube, switched by a key |
-| 6 | `06-drawing-points.md` | Drawing a million points | T1 | written | Vertex shader reads the particle buffer; sphere of points on screen |
+| 6 | `06-drawing-points.md` | Drawing a million points | T1 | done | Vertex shader reads the particle buffer; sphere of points on screen |
 | 7 | `07-compute-graphics-handover.md` | Handing the buffer from compute to graphics (the interop rule) | T3 | not written | Per-frame compute → draw with correct barriers; sync validation clean; defence note |
 | 8 | `08-frames-in-flight-shared-buffer.md` | One buffer, two frames in flight | T2 | not written | Chosen strategy (single vs ping-pong) implemented and justified |
 | | **Phase 3 · Simulation (mandatory)** | | | | |

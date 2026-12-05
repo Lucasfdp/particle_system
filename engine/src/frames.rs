@@ -143,6 +143,17 @@ pub(crate) struct Draw<'a> {
     pub(crate) instances: (u32, u32),
 }
 
+/// particle_system § 6: one points draw — `count` vertices pulled from set 2.
+#[derive(Clone, Copy)]
+pub(crate) struct PointsDraw {
+    pub(crate) pipeline: vk::Pipeline,
+    /// The points pipeline's own layout (shared sets 0–1 + its set 2).
+    pub(crate) layout: vk::PipelineLayout,
+    /// Set 2: the storage buffers the vertex shader pulls from.
+    pub(crate) set: vk::DescriptorSet,
+    pub(crate) count: u32,
+}
+
 /// Everything a frame's commands need besides the target image.
 pub(crate) struct DrawList<'a> {
     pub(crate) clear_colour: [f32; 4],
@@ -151,6 +162,8 @@ pub(crate) struct DrawList<'a> {
     /// This slot's descriptor set: points the shader at this slot's camera buffer.
     pub(crate) camera_set: vk::DescriptorSet,
     pub(crate) draws: Vec<Draw<'a>>,
+    /// particle_system § 6: drawn first, so meshes and text land on top.
+    pub(crate) points: Vec<PointsDraw>,
 }
 
 /// § 25: the reflection probe's six views, drawn before the main pass.
@@ -308,6 +321,7 @@ pub(crate) fn record_frame(
             &[list.camera_set], // the sets, from slot 0 on
             &[],                // no dynamic offsets
         );
+        record_points(device, command_buffer, &list.points);
         record_draws(device, command_buffer, list.layout, &list.draws);
         rendering.cmd_end_rendering(command_buffer);
         // The drawing must finish before the frame counts as done.
@@ -323,6 +337,35 @@ pub(crate) fn record_frame(
         device.end_command_buffer(command_buffer)?;
     }
     Ok(())
+}
+
+/// particle_system § 6: points pulled from storage buffers. No vertex or index
+/// buffer is bound: `cmd_draw(count, …)` numbers the vertices 0 … count − 1 and the
+/// vertex shader fetches particle `gl_VertexIndex` from set 2. Set 0 (the camera)
+/// stays bound: the points layout is compatible with the shared one for sets 0–1.
+///
+/// # Safety
+/// Inside a rendering pass on `command_buffer`, with everything in `points` alive.
+unsafe fn record_points(device: &Device, command_buffer: vk::CommandBuffer, points: &[PointsDraw]) {
+    // SAFETY: guaranteed by the caller.
+    unsafe {
+        for draw in points {
+            device.cmd_bind_pipeline(
+                command_buffer,
+                vk::PipelineBindPoint::GRAPHICS,
+                draw.pipeline,
+            );
+            device.cmd_bind_descriptor_sets(
+                command_buffer,
+                vk::PipelineBindPoint::GRAPHICS,
+                draw.layout,
+                2, // set slot 2: the particles
+                &[draw.set],
+                &[],
+            );
+            device.cmd_draw(command_buffer, draw.count, 1, 0, 0);
+        }
+    }
 }
 
 /// Every draw of a list, in order: pipeline, picture, sticky note, mesh, draw. Set 0

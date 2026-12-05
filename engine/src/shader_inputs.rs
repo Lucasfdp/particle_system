@@ -97,7 +97,7 @@ pub(crate) const MAIN_VIEW: usize = 0;
 pub(crate) struct ShaderInputs {
     /// The shared "function signature" for every pipeline's extra inputs.
     pub(crate) pipeline_layout: vk::PipelineLayout,
-    set_layout: vk::DescriptorSetLayout,
+    pub(crate) set_layout: vk::DescriptorSetLayout,
     /// Set 1's shape (§ 14): binding 0 = one combined image sampler, fragment stage.
     /// Owned here because the pipeline layout is built from it; textures use it.
     pub(crate) texture_set_layout: vk::DescriptorSetLayout,
@@ -451,6 +451,31 @@ impl ShaderInputs {
     /// # Safety
     /// Call exactly once, after the GPU has finished all work using these objects
     /// (after `device_wait_idle`), and after every pipeline using the layout is gone.
+    /// particle_system § 6: the shared layout plus one more set (2) for pipelines
+    /// that read storage buffers. Sets 0 and 1 and the push range are identical, so
+    /// the camera set bound once per frame (with the shared layout) stays valid for
+    /// these pipelines too ("compatible" layouts).
+    pub(crate) fn layout_with_set_2(
+        &self,
+        device: &Device,
+        extra: vk::DescriptorSetLayout,
+    ) -> Result<vk::PipelineLayout, GpuError> {
+        let set_layouts = [self.set_layout, self.texture_set_layout, extra];
+        let push_ranges = [vk::PushConstantRange::default()
+            .stage_flags(PUSH_STAGES)
+            .offset(0)
+            .size(PUSH_SIZE as u32)];
+        // SAFETY: plain creation; the set layouts are alive.
+        Ok(unsafe {
+            device.create_pipeline_layout(
+                &vk::PipelineLayoutCreateInfo::default()
+                    .set_layouts(&set_layouts)
+                    .push_constant_ranges(&push_ranges),
+                None,
+            )?
+        })
+    }
+
     pub(crate) unsafe fn destroy(&self, device: &Device) {
         unsafe {
             for camera in &self.cameras {

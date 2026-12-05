@@ -355,13 +355,22 @@ pub fn run_compute_test(
     })
 }
 
-/// The barrier at the end of a one-off dispatch whose results the CPU will read
-/// (§ 3, step 5): compute-shader writes → visible to host reads.
-pub(crate) fn compute_to_host_barrier() -> vk::MemoryBarrier<'static> {
+/// The barrier at the end of a one-off dispatch (§ 3, step 5): compute-shader writes
+/// → visible to host reads (tests), and since § 6 also to shader reads (the vertex
+/// shader drawing the particles, later compute passes). Why "finished" (the fence)
+/// isn't enough on its own: § 7.
+pub(crate) fn compute_once_barrier() -> vk::MemoryBarrier<'static> {
     vk::MemoryBarrier::default()
         .src_access_mask(vk::AccessFlags::SHADER_WRITE)
-        .dst_access_mask(vk::AccessFlags::HOST_READ)
+        .dst_access_mask(vk::AccessFlags::HOST_READ | vk::AccessFlags::SHADER_READ)
 }
+
+/// The stages that wait on `compute_once_barrier`.
+pub(crate) const COMPUTE_ONCE_READERS: vk::PipelineStageFlags = vk::PipelineStageFlags::from_raw(
+    vk::PipelineStageFlags::HOST.as_raw()
+        | vk::PipelineStageFlags::VERTEX_SHADER.as_raw()
+        | vk::PipelineStageFlags::COMPUTE_SHADER.as_raw(),
+);
 
 #[cfg(test)]
 mod tests {

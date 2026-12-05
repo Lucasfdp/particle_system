@@ -1,6 +1,7 @@
 //! particle_system — the app crate (42 subject v4.1). § 1: an empty window on the
 //! engine, the particle count from the command line, honest fps in the title.
 //! § 5: the particles are created on the GPU, as a sphere or a cube (Tab).
+//! § 6: and drawn as points pulled straight from the particle buffer.
 
 mod count;
 mod init;
@@ -9,13 +10,13 @@ mod particle;
 use std::process::ExitCode;
 
 use engine::{
-    App, ComputeId, DispatchSize, Flow, FpsCounter, Frame, Gfx, GpuInfo, Input, Key,
-    PresentPreference, RunError, StorageId, StorageMemory, WindowConfig, run, run_compute_test,
-    text_size,
+    App, CameraSettings, ComputeId, DispatchSize, Flow, FpsCounter, Frame, Gfx, GpuInfo, Input,
+    Key, MouseButton, OrbitCamera, PointsId, PresentPreference, RunError, Shaders, StorageId,
+    StorageMemory, WindowConfig, run, run_compute_test, text_size,
 };
 
 use count::{Count, commas, parse_count, with_commas};
-use init::{Shape, create_init, create_test_buffer, next_seed, run_init, run_init_test};
+use init::{SCALE, Shape, create_init, create_test_buffer, next_seed, run_init, run_init_test};
 use particle::{PARTICLE_BYTES, buffer_bytes, mib};
 
 const DEFAULT_COUNT: u32 = 1_000_000;
@@ -27,6 +28,11 @@ const BACKGROUND: [f32; 4] = [0.02, 0.02, 0.04, 1.0];
 const ZERO_MESSAGE: &str = "Well..... This is what you asked for";
 /// § 5: how many points `--init-test` checks per shape (a test buffer, not particles).
 const INIT_TEST_POINTS: u32 = 100_000;
+/// § 6: the points shaders (`shaders/points.*`), compiled by `build.rs`.
+const POINTS_SHADERS: Shaders<'static> = Shaders {
+    vertex: include_bytes!(concat!(env!("OUT_DIR"), "/points.vert.spv")),
+    fragment: include_bytes!(concat!(env!("OUT_DIR"), "/points.frag.spv")),
+};
 
 const USAGE: &str = "\
 usage: particle_system [count] [--vsync] [--compute-test | --init-test]
@@ -35,7 +41,8 @@ usage: particle_system [count] [--vsync] [--compute-test | --init-test]
   --vsync  cap fps at the screen's refresh rate (default: uncapped)
   --compute-test  run the GPU compute self-test on [count] values, print the result, exit
   --init-test     check the init shader's sphere and cube on a test buffer, exit
-keys: Tab = switch sphere / cube, R = new random cloud, Esc = quit";
+keys: Tab = switch sphere / cube, R = new random cloud, Esc = quit
+mouse: drag = turn around the cloud, wheel = zoom, C = reset the camera";
 
 /// What the program runs: the particle system, or one of the self-tests.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -86,9 +93,11 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Options, String> {
 struct Particles {
     count: u32,
     /// § 4: the particle buffer, in GPU memory only. `None` for a count of 0 (a
-    /// 0-byte buffer is invalid) and before `setup`. Read by the shaders from § 5.
-    #[allow(dead_code)]
+    /// 0-byte buffer is invalid) and before `setup`.
     buffer: Option<StorageId>,
+    /// § 6: draws the particles as points, pulling from `buffer`.
+    points: Option<PointsId>,
+    camera: OrbitCamera,
     /// § 5: the init pipeline, bound to `buffer`. `None` for a count of 0.
     init: Option<ComputeId>,
     shape: Shape,
@@ -107,6 +116,8 @@ impl Particles {
         Particles {
             count,
             buffer: None,
+            points: None,
+            camera: OrbitCamera::new(CameraSettings::default()),
             init: None,
             shape: Shape::Sphere,
             seed: clock_seed(),
@@ -208,6 +219,8 @@ impl App for Particles {
             gfx.bind_storage(init, &[buffer])?;
             self.init = Some(init);
             self.initialise(gfx)?;
+            // § 6: drawing reads the same buffer, pulled by gl_VertexIndex.
+            self.points = Some(gfx.create_points(POINTS_SHADERS, &[buffer])?);
             println!(
                 "init: {} as a {}",
                 with_commas(self.count),
@@ -237,6 +250,15 @@ impl App for Particles {
             println!("init: {}", self.shape.name());
             self.title = self.title_prefix();
         }
+        // § 6: the orbit camera (scop § 20): drag to turn, wheel to zoom, C to reset.
+        if input.mouse_held(MouseButton::Left) {
+            let (dx, dy) = input.mouse_delta();
+            self.camera.drag(dx, dy);
+        }
+        self.camera.zoom(input.scroll());
+        if input.pressed(Key::C) {
+            self.camera.reset();
+        }
         if let Some(reading) = self.fps.tick(dt) {
             self.title = format!(
                 "{} — {:.0} fps ({:.2} ms)",
@@ -251,6 +273,14 @@ impl App for Particles {
     fn draw(&self, frame: &mut Frame) {
         frame.clear(BACKGROUND);
         frame.set_title(self.title.clone());
+        // § 6: frame the cloud (radius SCALE) and draw every particle as a point.
+        let framing = self.camera.framing(SCALE);
+        let view = self.camera.view(framing.distance);
+        frame.set_camera(self.camera.projection(frame.aspect(), framing) * view);
+        frame.set_camera_position(self.camera.eye(framing.distance));
+        if let Some(points) = self.points {
+            frame.draw_points(points, self.count);
+        }
         if self.count == 0 {
             // Centred; 1–3 pixels per font texel depending on the window's width.
             let (width, height) = frame.size();

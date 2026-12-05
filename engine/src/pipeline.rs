@@ -38,6 +38,16 @@ pub enum DrawStyle {
     Points,
 }
 
+/// Where a pipeline's vertices come from (particle_system § 6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum VertexSource {
+    /// A mesh's vertex buffer, described by `Vertex` (scop § 7).
+    Mesh,
+    /// Nothing bound: the vertex shader pulls its data from a storage buffer by
+    /// `gl_VertexIndex` (vertex pulling). No bindings, no attributes.
+    Pulled,
+}
+
 /// A pipeline. Its layout is the engine-wide one from `ShaderInputs` (§ 10),
 /// shared and destroyed there, not owned here.
 pub(crate) struct Pipeline {
@@ -57,6 +67,7 @@ impl Pipeline {
         shaders: Shaders<'_>,
         style: DrawStyle,
         depth_write: bool,
+        source: VertexSource,
     ) -> Result<Self, GpuError> {
         let vertex_words = spirv::words_from_bytes(shaders.vertex)?;
         let fragment_words = spirv::words_from_bytes(shaders.fragment)?;
@@ -77,7 +88,7 @@ impl Pipeline {
             let (vertex, fragment) = modules?;
 
             let formats = (colour_format, depth_format);
-            let settings = (style, depth_write);
+            let settings = (style, depth_write, source);
             let result = create_pipeline(device, layout, formats, (vertex, fragment), settings);
 
             // The pipeline keeps its own compiled copy; the modules can go now.
@@ -111,7 +122,7 @@ fn create_pipeline(
     layout: vk::PipelineLayout,
     (colour_format, depth_format): (vk::Format, vk::Format),
     (vertex, fragment): (vk::ShaderModule, vk::ShaderModule),
-    (style, depth_write): (DrawStyle, bool),
+    (style, depth_write, source): (DrawStyle, bool, VertexSource),
 ) -> Result<vk::Pipeline, GpuError> {
     // § 18: the only two settings that differ between the styles.
     let (topology, polygon_mode) = match style {
@@ -133,11 +144,15 @@ fn create_pipeline(
     ];
 
     // The packing list (§ 7): binding 0 holds `Vertex`es; locations 0–2 read from it.
+    // particle_system § 6: pulled vertices have no packing list at all.
     let bindings = [Vertex::binding()];
     let attributes = Vertex::attributes();
-    let vertex_input = vk::PipelineVertexInputStateCreateInfo::default()
-        .vertex_binding_descriptions(&bindings)
-        .vertex_attribute_descriptions(&attributes);
+    let vertex_input = match source {
+        VertexSource::Mesh => vk::PipelineVertexInputStateCreateInfo::default()
+            .vertex_binding_descriptions(&bindings)
+            .vertex_attribute_descriptions(&attributes),
+        VertexSource::Pulled => vk::PipelineVertexInputStateCreateInfo::default(),
+    };
 
     let input_assembly = vk::PipelineInputAssemblyStateCreateInfo::default().topology(topology);
 

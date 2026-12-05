@@ -20,6 +20,7 @@ mod obj;
 mod overlay;
 mod pipeline;
 mod platform;
+mod points;
 mod probe;
 mod shader_inputs;
 mod shader_watch;
@@ -34,8 +35,8 @@ mod tween;
 
 // The whole public API.
 pub use app::{
-    App, ComputeId, Flow, Frame, Gfx, GpuInfo, InstanceRange, MeshId, PipelineId, StorageId,
-    TextureId,
+    App, ComputeId, Flow, Frame, Gfx, GpuInfo, InstanceRange, MeshId, PipelineId, PointsId,
+    StorageId, TextureId,
 };
 pub use camera::{CameraSettings, Framing, OrbitCamera, Up, depth_range};
 pub use compute::{
