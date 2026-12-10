@@ -2,10 +2,13 @@
 //! engine, the particle count from the command line, honest fps in the title.
 //! § 5: the particles are created on the GPU, as a sphere or a cube (Tab).
 //! § 6: and drawn as points pulled straight from the particle buffer.
+//! § 7: a compute pass moves them every frame (the spin, P pauses it), with the
+//! engine's barriers handing the buffer from compute to drawing.
 
 mod count;
 mod init;
 mod particle;
+mod spin;
 
 use std::process::ExitCode;
 
@@ -18,6 +21,7 @@ use engine::{
 use count::{Count, commas, parse_count, with_commas};
 use init::{SCALE, Shape, create_init, create_test_buffer, next_seed, run_init, run_init_test};
 use particle::{PARTICLE_BYTES, buffer_bytes, mib};
+use spin::{SPIN_SPEED, Spin};
 
 const DEFAULT_COUNT: u32 = 1_000_000;
 /// Invocations per workgroup for the particle shaders (§ 2). A starting guess:
@@ -41,7 +45,7 @@ usage: particle_system [count] [--vsync] [--compute-test | --init-test]
   --vsync  cap fps at the screen's refresh rate (default: uncapped)
   --compute-test  run the GPU compute self-test on [count] values, print the result, exit
   --init-test     check the init shader's sphere and cube on a test buffer, exit
-keys: Tab = switch sphere / cube, R = new random cloud, Esc = quit
+keys: Tab = switch sphere / cube, R = new random cloud, P = pause the spin, Esc = quit
 mouse: drag = turn around the cloud, wheel = zoom, C = reset the camera";
 
 /// What the program runs: the particle system, or one of the self-tests.
@@ -98,6 +102,10 @@ struct Particles {
     /// § 6: draws the particles as points, pulling from `buffer`.
     points: Option<PointsId>,
     camera: OrbitCamera,
+    /// § 7: the per-frame compute pass, and this frame's turn (0 while paused).
+    spin: Option<Spin>,
+    spin_angle: f32,
+    paused: bool,
     /// § 5: the init pipeline, bound to `buffer`. `None` for a count of 0.
     init: Option<ComputeId>,
     shape: Shape,
@@ -118,6 +126,9 @@ impl Particles {
             buffer: None,
             points: None,
             camera: OrbitCamera::new(CameraSettings::default()),
+            spin: None,
+            spin_angle: 0.0,
+            paused: false,
             init: None,
             shape: Shape::Sphere,
             seed: clock_seed(),
@@ -221,6 +232,8 @@ impl App for Particles {
             self.initialise(gfx)?;
             // § 6: drawing reads the same buffer, pulled by gl_VertexIndex.
             self.points = Some(gfx.create_points(POINTS_SHADERS, &[buffer])?);
+            // § 7: and a compute pass that moves them every frame.
+            self.spin = Some(Spin::new(gfx, buffer, self.count, LOCAL_SIZE)?);
             println!(
                 "init: {} as a {}",
                 with_commas(self.count),
@@ -250,6 +263,11 @@ impl App for Particles {
             println!("init: {}", self.shape.name());
             self.title = self.title_prefix();
         }
+        // § 7: this frame's turn, from the time the frame took (smooth at any fps).
+        if input.pressed(Key::P) {
+            self.paused = !self.paused;
+        }
+        self.spin_angle = if self.paused { 0.0 } else { SPIN_SPEED * dt };
         // § 6: the orbit camera (scop § 20): drag to turn, wheel to zoom, C to reset.
         if input.mouse_held(MouseButton::Left) {
             let (dx, dy) = input.mouse_delta();
@@ -278,6 +296,13 @@ impl App for Particles {
         let view = self.camera.view(framing.distance);
         frame.set_camera(self.camera.projection(frame.aspect(), framing) * view);
         frame.set_camera_position(self.camera.eye(framing.distance));
+        // § 7: compute first (the engine runs it before any drawing and places the
+        // barriers), then the draw that reads what it wrote.
+        if let Some(spin) = &self.spin
+            && self.spin_angle != 0.0
+        {
+            spin.dispatch(frame, self.spin_angle);
+        }
         if let Some(points) = self.points {
             frame.draw_points(points, self.count);
         }

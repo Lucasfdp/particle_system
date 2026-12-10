@@ -404,3 +404,107 @@ the device's `pointSizeRange`.
 **Precise:** multiple primitives covering one pixel; the hidden ones cost work and add
 nothing visible.
 **Introduced in:** § 6
+
+---
+
+## Section 7 — Handing the buffer from compute to graphics
+
+### execution dependency
+**Plain:** "don't start this until that has finished".
+**Precise:** an ordering between a source and destination synchronisation scope, set by
+stage masks; moves no data.
+**Introduced in:** § 7
+
+### memory dependency
+**Plain:** wait *and* make the written data reach the reader.
+**Precise:** an execution dependency plus availability of the source accesses' writes and
+visibility to the destination accesses; set by access masks.
+**Introduced in:** § 7
+
+### available
+**Plain:** pushed out of the writer's private caches so others can reach it.
+**Precise:** writes in the source access scope made available to the memory domain;
+chosen by `srcAccessMask`.
+**Introduced in:** § 7
+
+### visible
+**Plain:** the reader sees the fresh data, not an old cached copy.
+**Precise:** available data made visible to the destination access scope (reader caches
+invalidated); chosen by `dstAccessMask`.
+**Introduced in:** § 7
+
+### pipeline stage
+**Plain:** one station of the GPU's factory line.
+**Precise:** `vk::PipelineStageFlags` — `COMPUTE_SHADER`, `VERTEX_SHADER`,
+`FRAGMENT_SHADER`, `HOST`, `TOP_OF_PIPE`, `BOTTOM_OF_PIPE`, `ALL_COMMANDS`, …
+**Introduced in:** § 7
+
+### access mask
+**Plain:** what kind of memory use happens at a stage.
+**Precise:** `vk::AccessFlags` — `SHADER_WRITE`, `SHADER_READ`, `HOST_READ`,
+`MEMORY_READ`, …; OR-ed bit flags.
+**Introduced in:** § 7
+
+### synchronisation scope
+**Plain:** the "before" side and the "after" side of a barrier.
+**Precise:** source scope (earlier commands in submission order, at `srcStageMask` /
+`srcAccessMask`) and destination scope (later commands, at `dstStageMask` /
+`dstAccessMask`). The source scope includes earlier submissions on the same queue.
+**Introduced in:** § 7
+
+### hazard
+**Plain:** two uses of the same memory whose order matters but isn't guaranteed.
+**Precise:** an unsynchronised pair of accesses where at least one writes; reported by
+synchronisation validation as `SYNC-HAZARD-…`.
+**Introduced in:** § 7
+
+### RAW / WAR / WAW
+**Plain:** read-after-write, write-after-read, write-after-write.
+**Precise:** RAW and WAW need a memory dependency; WAR needs only an execution dependency.
+**Introduced in:** § 7
+
+### global memory barrier
+**Plain:** a barrier for all memory at once.
+**Precise:** `VkMemoryBarrier` in `vkCmdPipelineBarrier`.
+**Introduced in:** § 7
+
+### buffer memory barrier
+**Plain:** a barrier that names one buffer (and a range of it).
+**Precise:** `VkBufferMemoryBarrier`; also carries queue-family ownership transfers.
+**Introduced in:** § 7
+
+### sharing mode
+**Plain:** whether a buffer belongs to one queue family at a time or to several.
+**Precise:** `vk::SharingMode::EXCLUSIVE` (ownership transfers needed between families)
+or `CONCURRENT` (listed families may use it at once).
+**Introduced in:** § 7
+
+### queue family ownership transfer
+**Plain:** handing an exclusive buffer from one queue family to another.
+**Precise:** a release barrier on the source family's queue and a matching acquire barrier
+on the destination family's queue (same families, same range), ordered by a semaphore.
+**Introduced in:** § 7
+
+### release / acquire barrier
+**Plain:** "I'm done with it" on one queue, "I'm taking it" on the other.
+**Precise:** the two halves of an ownership transfer — the subject's "memory acquire and
+release" in Vulkan form.
+**Introduced in:** § 7
+
+### async compute
+**Plain:** running compute on a separate queue so it can overlap drawing.
+**Precise:** submitting compute work to a (usually compute-only) queue family; needs
+semaphores and ownership transfers (or concurrent sharing).
+**Introduced in:** § 7
+
+### synchronisation validation
+**Plain:** a checker that spots races between GPU commands.
+**Precise:** Khronos validation layer feature
+(`VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT`) that reports hazards.
+**Introduced in:** § 7
+
+### synchronization2
+**Plain:** a newer, tidier way to write barriers.
+**Precise:** `VK_KHR_synchronization2` / Vulkan 1.3 core: `vkCmdPipelineBarrier2` with
+per-barrier stage masks. Same concepts.
+**Introduced in:** § 7

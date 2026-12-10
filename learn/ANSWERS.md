@@ -217,3 +217,54 @@ pixel** on average (more in the middle, where the sphere is thickest). The GPU r
 vertex shader for all million points and the fragment work for every point that lands on
 screen, but you see at most one per pixel (with the depth test, the nearest): roughly
 **7 of every 8 points' pixel work is wasted** — overdraw, § 14's topic.
+
+## Section 7
+
+**A-7.1** (1) **Execution dependency** — later work doesn't start a given stage until
+earlier work has finished a given stage: carried by `srcStageMask` and `dstStageMask`.
+(2) **Memory dependency** — the earlier writes are made *available* (out of the writer's
+caches) and then *visible* (the reader sees fresh data, not stale cached copies): carried
+by `srcAccessMask` (what to make available) and `dstAccessMask` (to which accesses to make
+it visible). For a buffer/image barrier, the `buffer`/`image` and range say *which* memory.
+
+**A-7.2** The destination scope now starts at the fragment shader, so the **vertex
+shader** of the draw — the stage that actually reads the particles — isn't made to wait.
+It can run while the compute shader is still writing, and its reads aren't guaranteed to
+see the new data: some particles drawn at last frame's position or half-updated, flicker
+or a slight lag. On the M2 you'd probably **not** see it every frame (or at all): the timing
+rarely lines up and unified memory hides cache problems. **Synchronisation validation**
+catches it (a read-after-write hazard naming the draw and the dispatch).
+
+**A-7.3** (a) **RAW** (read-after-write) → **memory** dependency: the reader must see the
+writes. (b) **WAR** (write-after-read) → **execution** dependency is enough: the writer
+must wait until the reader is done, but no data needs carrying (reads don't produce any).
+(c) **WAW** (write-after-write) → **memory** dependency: the second pass's writes must land
+after the first's, and if it also reads them (as a "move" pass does) it's RAW too.
+
+**A-7.4** One queue: the release/acquire is the **pipeline barrier between the compute
+dispatch and the draw** — `COMPUTE_SHADER / SHADER_WRITE → VERTEX_SHADER / SHADER_READ` on
+the particle buffer. It *releases* the compute shader's writes (made available) and
+*acquires* them for the vertex shader (made visible and ordered), in one command, because
+both sides are on the same queue (`QUEUE_FAMILY_IGNORED`). Show it in the code and the
+sync-validation run. With a separate compute queue (and `EXCLUSIVE` sharing): an explicit
+**queue family ownership transfer** — a **release** buffer barrier on the compute queue
+(src family = compute, dst family = graphics), a **semaphore** signalled by that
+submission and waited on by the graphics submission, then the matching **acquire** buffer
+barrier on the graphics queue before the draw — and the reverse each frame before compute
+writes again. (Or `CONCURRENT` sharing, which avoids transfers at some cost.) Same idea as
+OpenCL's acquire/release of an OpenGL buffer.
+
+**A-7.5** **Correct**, but **slow**: every barrier makes *all* later work wait for *all*
+earlier work and flushes/invalidates every cache, so nothing can overlap — the GPU drains
+and refills at each barrier (a full pipeline stall). It matters here because the subject
+grades **performance** (1M at 60 fps, 3M at 20 fps) and this project's goal includes
+running on weaker GPUs: needless stalls eat directly into those budgets. It also hides
+*which* dependency is really needed, so it teaches nothing and can't be defended.
+
+**A-7.6** (1) **Timing luck**: the compute pass usually finishes before the vertex shader
+would start anyway, so the race rarely happens. (2) **Unified memory / forgiving caches**:
+on the M2, CPU and GPU (and GPU units) share memory and the driver may flush more than
+asked, so missing availability/visibility steps don't show. Plus: MoltenVK translates to
+Metal, which tracks some hazards automatically. Undefined behaviour that happens to work
+is still undefined — another GPU or driver can break it. The proof: the Khronos
+**synchronisation validation** layer, which reports the RAW hazard regardless of timing.

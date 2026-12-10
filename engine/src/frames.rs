@@ -4,6 +4,7 @@
 //! one fence (the desk light), one `image_free` semaphore. Slots are used in turn.
 //! Per-*image* objects (`render_done`) live with the swapchain instead.
 
+use crate::compute::ComputePipeline;
 use ash::{Device, khr, vk};
 
 use crate::depth::DepthImage;
@@ -143,6 +144,13 @@ pub(crate) struct Draw<'a> {
     pub(crate) instances: (u32, u32),
 }
 
+/// particle_system § 7: one compute dispatch recorded at the start of the frame.
+pub(crate) struct DispatchRecord<'a> {
+    pub(crate) pipeline: &'a ComputePipeline,
+    pub(crate) push: &'a [u8],
+    pub(crate) workgroups: u32,
+}
+
 /// particle_system § 6: one points draw — `count` vertices pulled from set 2.
 #[derive(Clone, Copy)]
 pub(crate) struct PointsDraw {
@@ -164,6 +172,11 @@ pub(crate) struct DrawList<'a> {
     pub(crate) draws: Vec<Draw<'a>>,
     /// particle_system § 6: drawn first, so meshes and text land on top.
     pub(crate) points: Vec<PointsDraw>,
+    /// particle_system § 7: the compute phase — run before anything is drawn.
+    pub(crate) dispatches: Vec<DispatchRecord<'a>>,
+    /// § 7 experiment (debug builds only): leave out barrier B, to watch
+    /// synchronisation validation report the race.
+    pub(crate) skip_handover: bool,
 }
 
 /// § 25: the reflection probe's six views, drawn before the main pass.
@@ -283,6 +296,9 @@ pub(crate) fn record_frame(
     unsafe {
         device.reset_command_buffer(command_buffer, vk::CommandBufferResetFlags::empty())?;
         device.begin_command_buffer(command_buffer, &begin_info)?;
+        // particle_system § 7: the compute phase comes first — before the probe's
+        // views and the main view, and outside every rendering pass (Q-3.2).
+        record_compute_phase(device, command_buffer, list);
         // § 25: the probe first, so its cube is finished before the main pass reads it.
         if let Some(probe) = probe {
             record_probe(device, rendering, command_buffer, list, probe);
@@ -337,6 +353,104 @@ pub(crate) fn record_frame(
         device.end_command_buffer(command_buffer)?;
     }
     Ok(())
+}
+
+/// particle_system § 7: the frame's compute phase and its barriers.
+///
+/// ```text
+/// barrier A   earlier draws (vertex shader read) and earlier compute (wrote)
+///               ──► this frame's compute (reads + writes)       WAR + WAW/RAW
+/// dispatch 1
+/// barrier     compute wrote ──► compute reads/writes             RAW / WAW
+/// dispatch 2 …
+/// barrier B   compute wrote ──► vertex shader reads, per buffer  RAW: the handover
+/// ```
+///
+/// Barrier A's source scope covers *all* earlier work on the queue, including the
+/// previous frames' submissions (§ 7, step 4). Barrier B is the subject's
+/// "release + acquire" for one queue.
+///
+/// # Safety
+/// `command_buffer` is recording, outside any rendering pass; every pipeline and
+/// buffer in `list.dispatches` is alive until the frame's fence signals.
+unsafe fn record_compute_phase(
+    device: &Device,
+    command_buffer: vk::CommandBuffer,
+    list: &DrawList,
+) {
+    if list.dispatches.is_empty() {
+        return;
+    }
+    let compute_after_earlier_work = vk::MemoryBarrier::default()
+        .src_access_mask(vk::AccessFlags::SHADER_WRITE) // earlier compute's writes (WAW/RAW)
+        .dst_access_mask(vk::AccessFlags::SHADER_READ | vk::AccessFlags::SHADER_WRITE);
+    let compute_to_compute = vk::MemoryBarrier::default()
+        .src_access_mask(vk::AccessFlags::SHADER_WRITE)
+        .dst_access_mask(vk::AccessFlags::SHADER_READ | vk::AccessFlags::SHADER_WRITE);
+    // SAFETY: guaranteed by the caller.
+    unsafe {
+        // Barrier A. The vertex-shader half is execution only (a read leaves nothing
+        // to carry); the compute half also carries last frame's compute writes.
+        device.cmd_pipeline_barrier(
+            command_buffer,
+            vk::PipelineStageFlags::VERTEX_SHADER | vk::PipelineStageFlags::COMPUTE_SHADER,
+            vk::PipelineStageFlags::COMPUTE_SHADER,
+            vk::DependencyFlags::empty(),
+            &[compute_after_earlier_work],
+            &[],
+            &[],
+        );
+        for (i, dispatch) in list.dispatches.iter().enumerate() {
+            if i > 0 {
+                device.cmd_pipeline_barrier(
+                    command_buffer,
+                    vk::PipelineStageFlags::COMPUTE_SHADER,
+                    vk::PipelineStageFlags::COMPUTE_SHADER,
+                    vk::DependencyFlags::empty(),
+                    &[compute_to_compute],
+                    &[],
+                    &[],
+                );
+            }
+            dispatch
+                .pipeline
+                .record(device, command_buffer, dispatch.push, dispatch.workgroups);
+        }
+        if list.skip_handover {
+            return; // § 7 experiment: no barrier B — sync validation should complain
+        }
+        // Barrier B, one buffer barrier per storage buffer the dispatches wrote.
+        let mut buffers: Vec<vk::Buffer> = Vec::new();
+        for dispatch in &list.dispatches {
+            for &buffer in &dispatch.pipeline.bound {
+                if !buffers.contains(&buffer) {
+                    buffers.push(buffer);
+                }
+            }
+        }
+        let handover: Vec<_> = buffers
+            .iter()
+            .map(|&buffer| {
+                vk::BufferMemoryBarrier::default()
+                    .src_access_mask(vk::AccessFlags::SHADER_WRITE) // what compute wrote…
+                    .dst_access_mask(vk::AccessFlags::SHADER_READ) // …visible to these reads
+                    .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED) // one queue: no
+                    .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED) // change of owner
+                    .buffer(buffer)
+                    .offset(0)
+                    .size(vk::WHOLE_SIZE)
+            })
+            .collect();
+        device.cmd_pipeline_barrier(
+            command_buffer,
+            vk::PipelineStageFlags::COMPUTE_SHADER, // wait for: the compute shader
+            vk::PipelineStageFlags::VERTEX_SHADER,  // before: the vertex shader (pulls)
+            vk::DependencyFlags::empty(),
+            &[],
+            &handover,
+            &[],
+        );
+    }
 }
 
 /// particle_system § 6: points pulled from storage buffers. No vertex or index

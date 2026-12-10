@@ -1,0 +1,31 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// particle_system § 7 — a per-frame compute pass that's easy to see: every particle
+// turns a little around the vertical (y) axis. It exists to exercise the
+// compute → draw handover every frame; § 9 replaces it with gravity.
+
+#include "particle.glsl"
+
+layout(local_size_x_id = 0) in;
+
+// Read *and* written: each particle's new position comes from its old one.
+layout(std430, set = 0, binding = 0) buffer Particles {
+    Particle p[];
+} particles;
+
+layout(push_constant) uniform Push {
+    uint  count; // bounds guard
+    float angle; // radians to turn this frame (speed × dt, from Rust)
+} push;
+
+void main() {
+    uint id = gl_GlobalInvocationID.x;
+    if (id >= push.count) {
+        return;
+    }
+    float c = cos(push.angle);
+    float s = sin(push.angle);
+    vec3 p = particles.p[id].position;
+    // Turn in the x–z plane (around y). Same for every particle: no divergence.
+    particles.p[id].position = vec3(c * p.x + s * p.z, p.y, -s * p.x + c * p.z);
+}

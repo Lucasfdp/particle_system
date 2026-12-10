@@ -297,6 +297,9 @@ pub struct Frame {
     pub(crate) draws: Vec<DrawCall>,
     /// particle_system § 6: points draws (pipeline, vertex count), drawn before `draws`.
     pub(crate) points: Vec<(PointsId, u32)>,
+    /// particle_system § 7: this frame's compute dispatches (pipeline, push bytes,
+    /// workgroups), run before anything is drawn.
+    pub(crate) dispatches: Vec<(ComputeId, Vec<u8>, u32)>,
     /// The window title the app asked for this frame, if any (§ 19).
     pub(crate) title: Option<String>,
     /// The light (§ 20): direction it shines in (xyz) and strength (w). Default: off.
@@ -340,6 +343,7 @@ impl Frame {
             instances: Vec::new(),
             instances_dropped: false,
             points: Vec::new(),
+            dispatches: Vec::new(),
             probe: None,
             reflective: false,
             size: (1.0, 1.0),
@@ -442,6 +446,16 @@ impl Frame {
     /// Background colour (linear RGBA, 0.0–1.0). Default: black.
     pub fn clear(&mut self, colour: [f32; 4]) {
         self.clear_colour = colour;
+    }
+
+    /// particle_system § 7: runs `compute` on `workgroups` workgroups this frame,
+    /// with `push` as its push constants. Dispatches run in request order, before
+    /// anything is drawn; the engine places every barrier (compute → compute,
+    /// compute → draw, and against the previous frame). 0 workgroups: nothing.
+    pub fn dispatch(&mut self, compute: ComputeId, push: &[u8], workgroups: u32) {
+        if workgroups > 0 {
+            self.dispatches.push((compute, push.to_vec(), workgroups));
+        }
     }
 
     /// particle_system § 6: draws `count` points with `points`, each vertex pulling

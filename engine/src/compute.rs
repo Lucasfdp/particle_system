@@ -87,7 +87,10 @@ pub(crate) struct ComputePipeline {
     pool: vk::DescriptorPool,
     set: vk::DescriptorSet,
     buffers: u32,
-    push_bytes: u32,
+    pub(crate) push_bytes: u32,
+    /// § 7: the storage buffers set 0 points at — the ones a dispatch may write,
+    /// so the frame's handover barrier knows which buffers to name.
+    pub(crate) bound: Vec<vk::Buffer>,
 }
 
 impl ComputePipeline {
@@ -222,6 +225,7 @@ impl ComputePipeline {
                 set,
                 buffers: shader.buffers,
                 push_bytes: shader.push_bytes,
+                bound: Vec::new(),
             })
         }
     }
@@ -233,7 +237,7 @@ impl ComputePipeline {
     /// No submitted work may be using this pipeline's set (call at setup, or after
     /// waiting for the GPU).
     pub(crate) unsafe fn bind_buffers(
-        &self,
+        &mut self,
         device: &Device,
         buffers: &[vk::Buffer],
     ) -> Result<(), GpuError> {
@@ -264,6 +268,7 @@ impl ComputePipeline {
             .collect();
         // SAFETY: the caller guarantees the set isn't in use; buffers are alive.
         unsafe { device.update_descriptor_sets(&writes, &[]) };
+        self.bound = buffers.to_vec();
         Ok(())
     }
 

@@ -106,7 +106,7 @@ fps target, every change measurable. It is a poor vehicle for physics depth
 | | **Phase 2 · Particles on screen** | | | | |
 | 5 | `05-creating-particles-on-the-gpu.md` | Creating particles without touching RAM | T1 | done | Init compute shader: sphere / cube, switched by a key |
 | 6 | `06-drawing-points.md` | Drawing a million points | T1 | done | Vertex shader reads the particle buffer; sphere of points on screen |
-| 7 | `07-compute-graphics-handover.md` | Handing the buffer from compute to graphics (the interop rule) | T3 | not written | Per-frame compute → draw with correct barriers; sync validation clean; defence note |
+| 7 | `07-compute-graphics-handover.md` | Handing the buffer from compute to graphics (the interop rule) | T3 | done | Per-frame compute → draw with correct barriers; sync validation clean; defence note |
 | 8 | `08-frames-in-flight-shared-buffer.md` | One buffer, two frames in flight | T2 | not written | Chosen strategy (single vs ping-pong) implemented and justified |
 | | **Phase 3 · Simulation (mandatory)** | | | | |
 | 9 | `09-moving-particles.md` | Making particles move: time, velocity, gravity | T1 | not written | Gravity centre on/off; particles orbit it without exploding |
@@ -130,7 +130,7 @@ to be hard. Creativity extras get their own sections once chosen (after § 17).
 
 ## Defence prep
 <!-- Populated as sections complete. Source: DECISIONS.md + section traps. -->
-- Interop in Vulkan: what replaces OpenCL's acquire/release (§ 7, DECISIONS.md).
+- Interop in Vulkan (§ 7): one queue → barrier B between the dispatch and the draw (`COMPUTE_SHADER/SHADER_WRITE → VERTEX_SHADER/SHADER_READ`, `frames.rs::record_compute_phase`) makes compute's writes available and visible to the vertex shader = release + acquire in one command. Two queues → release barrier on the compute queue, semaphore (signal/wait), acquire barrier on the graphics queue, same families and buffer. Works on discrete GPUs too: one family doing graphics + compute is guaranteed.
 - "Never in RAM" (§ 4): (1) `StorageMemory::Gpu` = `DEVICE_LOCAL` only — never host-visible, no staging, the CPU can't map it; (2) `read_storage` refuses `Gpu` buffers; (3) `ParticleLayout` is never built — only its size is used. (4, § 5) the init compute shader is the only writer; it's checked on a separate test buffer, never by reading particles.
 
 ## Deferred / v2

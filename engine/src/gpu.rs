@@ -22,7 +22,8 @@ use crate::compute::{
 use crate::defaults::TEXT_SHADERS;
 use crate::depth::DepthImage;
 use crate::frames::{
-    self, Draw, DrawList, FRAMES_IN_FLIGHT, FrameTarget, Frames, PointsDraw, ProbePass,
+    self, DispatchRecord, Draw, DrawList, FRAMES_IN_FLIGHT, FrameTarget, Frames, PointsDraw,
+    ProbePass,
 };
 use crate::mesh::{Mesh, MeshData, Vertex};
 use crate::overlay;
@@ -135,6 +136,9 @@ pub(crate) struct GpuContext {
     computes: Vec<ComputePipeline>,
     /// particle_system § 6: points pipelines pulling from storage (`PointsId`).
     points: Vec<PointsPipeline>,
+    /// particle_system § 7 experiment: `ENGINE_SKIP_HANDOVER=1` in a debug build
+    /// leaves out barrier B. Always false in release builds.
+    skip_handover: bool,
     /// particle_system § 3: storage buffers (`StorageId` indexes this): buffer, size, memory.
     storage: Vec<(Buffer, vk::DeviceSize, StorageMemory)>,
     /// `None` = destroyed (§ 19). Slots are never reused, so an old `MeshId` can
@@ -375,6 +379,7 @@ impl GpuContext {
             pipelines: Vec::new(),
             computes: Vec::new(),
             points: Vec::new(),
+            skip_handover: cfg!(debug_assertions) && env_flag("ENGINE_SKIP_HANDOVER"),
             storage: Vec::new(),
             meshes: Vec::new(),
             probe,
@@ -586,7 +591,6 @@ impl GpuContext {
         compute: usize,
         buffers: &[usize],
     ) -> Result<(), GpuError> {
-        let pipeline = self.computes.get(compute).ok_or(GpuError::UnknownHandle)?;
         let handles = buffers
             .iter()
             .map(|&id| self.storage.get(id))
@@ -600,6 +604,10 @@ impl GpuContext {
             ));
         }
         let handles: Vec<_> = handles.iter().map(|(b, _, _)| b.handle).collect();
+        let pipeline = self
+            .computes
+            .get_mut(compute)
+            .ok_or(GpuError::UnknownHandle)?;
         // SAFETY: after the wait nothing submitted uses the set.
         unsafe {
             self.device.device_wait_idle()?;
@@ -807,7 +815,22 @@ impl GpuContext {
             camera_set: self.inputs.camera_set(slot_index, MAIN_VIEW),
             draws: Vec::with_capacity(frame.draws.len()),
             points: Vec::with_capacity(frame.points.len()),
+            dispatches: Vec::with_capacity(frame.dispatches.len()),
+            skip_handover: self.skip_handover,
         };
+        for (id, push, workgroups) in &frame.dispatches {
+            let pipeline = self.computes.get(id.0).ok_or(GpuError::UnknownHandle)?;
+            if push.len() != pipeline.push_bytes as usize {
+                return Err(GpuError::Unsupported(
+                    "compute push constants of the wrong size for this pipeline",
+                ));
+            }
+            list.dispatches.push(DispatchRecord {
+                pipeline,
+                push,
+                workgroups: *workgroups,
+            });
+        }
         for &(id, count) in &frame.points {
             let points = self.points.get(id.0).ok_or(GpuError::UnknownHandle)?;
             list.points.push(PointsDraw {
@@ -1135,6 +1158,11 @@ fn has_instance_extension(entry: &Entry, name: &CStr) -> Result<bool, GpuError> 
     Ok(exts.iter().any(|e| e.extension_name_as_c_str() == Ok(name)))
 }
 
+/// particle_system § 7: true when environment variable `name` is set to `1`.
+fn env_flag(name: &str) -> bool {
+    std::env::var(name).is_ok_and(|v| v == "1")
+}
+
 fn create_instance(
     entry: &Entry,
     app_name: &CStr,
@@ -1159,6 +1187,16 @@ fn create_instance(
     if validation {
         extensions.push(ext::debug_utils::NAME.as_ptr());
     }
+    // particle_system § 7: synchronisation validation on demand (it's slow). The
+    // validation layer itself provides VK_EXT_validation_features.
+    let sync_validation = validation && env_flag("ENGINE_SYNC_VALIDATION");
+    if sync_validation {
+        extensions.push(ext::validation_features::NAME.as_ptr());
+        eprintln!("engine: synchronisation validation on");
+    }
+    let enabled_features = [vk::ValidationFeatureEnableEXT::SYNCHRONIZATION_VALIDATION];
+    let mut validation_features =
+        vk::ValidationFeaturesEXT::default().enabled_validation_features(&enabled_features);
     let layers = if validation {
         vec![VALIDATION_LAYER.as_ptr()]
     } else {
@@ -1176,6 +1214,9 @@ fn create_instance(
         .flags(flags);
     if validation {
         create_info = create_info.push_next(&mut debug_info);
+    }
+    if sync_validation {
+        create_info = create_info.push_next(&mut validation_features);
     }
 
     // SAFETY: every pointer in `create_info` points to data alive until this call returns.
